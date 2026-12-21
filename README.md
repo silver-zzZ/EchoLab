@@ -14,9 +14,9 @@ EchoLab 是一个面向开发者的 Webhook 调试工作台：创建端点获得
 | --- | --- |
 | 用户与会话 | 注册、登录、登出、修改资料、修改密码、会话列表、踢出会话；Argon2id 密码哈希；JWT 签名 Cookie + Redis 服务端会话（30 分钟滑动过期、可撤销）；登录失败限流 |
 | Webhook 端点 | 创建/启停/删除端点、过期时间、唯一 token 地址 `ANY /hook/{token}`、请求限流与请求体上限 |
-| 实时捕获 | 记录方法、路径、Query、Header、Body、来源 IP、大小、响应状态与命中的规则；通过 SSE + Redis Pub/Sub 实时推送到面板 |
-| Mock 规则 | 按优先级匹配 Method / 精确路径 / 路径前缀 / Query / Header / Body 子串；自定义状态码、响应头、响应体与延迟（0–5000ms） |
-| 重放 | 将历史请求重放到目标 URL，记录状态码、耗时、响应头与响应体（截断展示）；**SSRF 防护**：解析后 IP 校验、禁止内网/回环/链路本地/保留地址、连接时二次校验防 DNS Rebinding、不跟随重定向 |
+| 实时捕获 | 记录方法、路径、Query、Header、Body、来源 IP、大小、响应状态与命中的规则；内置**在线 Webhook 回调模拟器**一键构造发包，通过 SSE + Redis Pub/Sub 毫秒级推送到面板 |
+| Mock 规则 | 支持一键套用常用规则模板；按优先级匹配 Method / 精确路径 / 路径前缀 / Query / Header / Body 子串；自定义状态码、响应头、响应体与延迟（0–5000ms） |
+| 重放与对比 | 将历史请求重放到目标 URL 并持久化重放历史，支持**双捕获报文 Header/Body 差异对比（Diff）**；**SSRF 防护**：解析后 IP 校验、禁止内网/回环/链路本地/保留地址、连接时二次校验防 DNS Rebinding、不跟随重定向 |
 | 审计日志 | 登录/登出、注册、资料/密码修改、端点/规则增删改、重放、管理员操作全量入库；支持按用户/动作/时间筛选 |
 | 管理员后台 | 全站统计与近 7 天请求趋势、用户列表、启用/禁用用户（禁用即踢下线并停用其端点）、逻辑删除用户、全站操作日志 |
 | 安全基线 | 容器非 root、只读根文件系统、`cap_drop: ALL`、`no-new-privileges`；Nginx 安全响应头、绝对 URI/Upgrade 入口清洗；DB/Redis 仅内部网络；HttpOnly/SameSite Cookie，HTTPS 下动态加 Secure |

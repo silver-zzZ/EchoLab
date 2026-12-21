@@ -4,12 +4,14 @@ import { db } from '@/lib/db';
 import { capturedRequests, endpoints } from '@/db/schema';
 import {
   ApiError,
+  assertSameOrigin,
   handleApiError,
   ok,
   parseIdParam,
   parsePagination,
 } from '@/lib/api';
 import { requireApiUser } from '@/lib/auth';
+import { auditFromRequest } from '@/lib/audit';
 
 export const dynamic = 'force-dynamic';
 
@@ -70,6 +72,41 @@ export async function GET(
       .offset(offset);
 
     return ok({ total: countRow?.total ?? 0, page, pageSize, records });
+  } catch (error) {
+    return handleApiError(error);
+  }
+}
+
+export async function DELETE(
+  request: NextRequest,
+  context: { params: Promise<{ id: string }> },
+) {
+  try {
+    assertSameOrigin(request);
+    const auth = await requireApiUser(request);
+    const { id: rawId } = await context.params;
+    const endpointId = parseIdParam(rawId);
+
+    const [endpoint] = await db
+      .select({ id: endpoints.id, name: endpoints.name })
+      .from(endpoints)
+      .where(and(eq(endpoints.id, endpointId), eq(endpoints.userId, auth.user.id)))
+      .limit(1);
+    if (!endpoint) throw new ApiError(404, '端点不存在');
+
+    await db.delete(capturedRequests).where(eq(capturedRequests.endpointId, endpointId));
+
+    await auditFromRequest(
+      request,
+      { id: auth.user.id, username: auth.user.username },
+      {
+        action: 'request.clear',
+        resourceType: 'endpoint',
+        resourceId: endpointId,
+        detail: { endpointName: endpoint.name },
+      },
+    );
+    return ok(null);
   } catch (error) {
     return handleApiError(error);
   }

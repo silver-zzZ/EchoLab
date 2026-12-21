@@ -112,7 +112,11 @@ export async function handleHookRequest(
 
   const rawHeaders: Record<string, string> = {};
   request.headers.forEach((value, key) => {
-    rawHeaders[key] = value.slice(0, 4096);
+    const sanitized =
+      key.toLowerCase() === 'cookie'
+        ? value.replace(/echolab_session=[^;\s]+/gi, 'echolab_session=[REDACTED]')
+        : value;
+    rawHeaders[key] = sanitized.slice(0, 4096);
   });
 
   const input: MatchInput = {

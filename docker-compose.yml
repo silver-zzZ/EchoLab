@@ -91,6 +91,10 @@ services:
 
   worker:
     image: echolab-web:fixed
+    build:
+      context: .
+      dockerfile: Dockerfile
+    pull_policy: never
     restart: unless-stopped
     command: ["node", "scripts/worker.mjs"]
     env_file: .env

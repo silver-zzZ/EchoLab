@@ -129,6 +129,10 @@ async function main() {
   const matched = listReq2.json?.data?.records?.find((r) => r.matchedRuleId === rule.id);
   assert(Boolean(matched), 'request matched to rule is recorded');
 
+  const listEndpoints = await demo.request('/api/endpoints?page=1&pageSize=20');
+  const epRow = listEndpoints.json?.data?.records?.find((e) => e.id === endpoint.id);
+  assert(epRow && epRow.requestCount >= 2, 'GET /api/endpoints accurately counts captured requests');
+
   const replayBlocked = await demo.request(`/api/requests/${capturedId}/replay`, {
     method: 'POST',
     body: JSON.stringify({ targetUrl: 'http://127.0.0.1:80/' }),

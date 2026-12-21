@@ -1,10 +1,32 @@
 'use client';
 
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { KeyRound, Loader2, MonitorSmartphone, Save, Trash2, UserRound } from 'lucide-react';
-import { apiFetch, formatDateTime } from '@/lib/client';
+import {
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Laptop,
+  Loader2,
+  LogOut,
+  MonitorSmartphone,
+  Save,
+  ShieldCheck,
+  Trash2,
+  UserRound,
+} from 'lucide-react';
+import { apiFetch, describeUserAgent, formatDateTime, formatRelativeTime } from '@/lib/client';
+import { ConfirmDialog } from '@/components/Modal';
 
-type Me = { id: string; username: string; nickname: string; email: string | null; role: string };
+type Me = {
+  id: string;
+  username: string;
+  nickname: string;
+  email: string | null;
+  role: string;
+  status?: string;
+};
+
 type SessionInfo = {
   id: string;
   sidMasked: string;
@@ -21,13 +43,27 @@ export default function SettingsPage() {
   const [email, setEmail] = useState('');
   const [oldPassword, setOldPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPass, setShowPass] = useState(false);
+
   const [sessions, setSessions] = useState<SessionInfo[]>([]);
+  const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
   const [savingProfile, setSavingProfile] = useState(false);
   const [savingPassword, setSavingPassword] = useState(false);
 
+  const [revokingTarget, setRevokingTarget] = useState<SessionInfo | null>(null);
+  const [revokeOthersOpen, setRevokeOthersOpen] = useState(false);
+  const [revokePending, setRevokePending] = useState(false);
+
+  const flash = useCallback((msg: string) => {
+    setMessage(msg);
+    setTimeout(() => setMessage((prev) => (prev === msg ? '' : prev)), 3000);
+  }, []);
+
   const load = useCallback(async () => {
+    setLoading(true);
     try {
       const [meData, sessionData] = await Promise.all([
         apiFetch<Me>('/api/auth/me'),
@@ -38,7 +74,9 @@ export default function SettingsPage() {
       setEmail(meData.email ?? '');
       setSessions(sessionData);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '加载失败');
+      setError(err instanceof Error ? err.message : '加载账号信息失败');
+    } finally {
+      setLoading(false);
     }
   }, []);
 
@@ -54,10 +92,10 @@ export default function SettingsPage() {
     try {
       const updated = await apiFetch<Me>('/api/auth/profile', {
         method: 'PUT',
-        body: JSON.stringify({ nickname, email: email || null }),
+        body: JSON.stringify({ nickname: nickname.trim(), email: email.trim() || null }),
       });
       setMe(updated);
-      setMessage('资料已更新');
+      flash('个人资料已保存并同步');
     } catch (err) {
       setError(err instanceof Error ? err.message : '保存失败');
     } finally {
@@ -67,9 +105,13 @@ export default function SettingsPage() {
 
   async function handlePassword(event: FormEvent) {
     event.preventDefault();
-    setSavingPassword(true);
     setError('');
     setMessage('');
+    if (newPassword !== confirmPassword) {
+      setError('两次输入的新密码不一致');
+      return;
+    }
+    setSavingPassword(true);
     try {
       await apiFetch('/api/auth/password', {
         method: 'PUT',
@@ -77,60 +119,117 @@ export default function SettingsPage() {
       });
       setOldPassword('');
       setNewPassword('');
-      setMessage('密码已修改，其他设备的会话已失效');
+      setConfirmPassword('');
+      flash('登录密码已更新，其他设备会话已自动强制下线');
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '修改失败');
+      setError(err instanceof Error ? err.message : '修改密码失败');
     } finally {
       setSavingPassword(false);
     }
   }
 
-  async function revokeSession(session: SessionInfo) {
-    if (!window.confirm(session.current ? '确定撤销当前会话？你将需要重新登录。' : '确定踢出该会话？')) return;
+  async function confirmRevokeSingle() {
+    if (!revokingTarget) return;
+    setRevokePending(true);
     setError('');
     try {
-      await apiFetch(`/api/auth/sessions/${session.id}`, { method: 'DELETE' });
-      if (session.current) {
+      await apiFetch(`/api/auth/sessions/${revokingTarget.id}`, { method: 'DELETE' });
+      if (revokingTarget.current) {
         window.location.href = '/login';
         return;
       }
-      setMessage('会话已撤销');
+      setRevokingTarget(null);
+      flash('指定会话已从 Redis 移除并强制下线');
       await load();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '操作失败');
+      setError(err instanceof Error ? err.message : '撤销会话失败');
+    } finally {
+      setRevokePending(false);
     }
   }
+
+  async function confirmRevokeOthers() {
+    setRevokePending(true);
+    setError('');
+    try {
+      await apiFetch('/api/auth/sessions', { method: 'DELETE' });
+      setRevokeOthersOpen(false);
+      flash('除当前设备外的其他活跃会话已全部下线');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '批量下线失败');
+    } finally {
+      setRevokePending(false);
+    }
+  }
+
+  const otherSessionCount = sessions.filter((s) => !s.current).length;
 
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900">账号设置</h1>
-        <p className="mt-1 text-sm text-slate-500">维护个人资料、修改密码，并查看当前登录会话。</p>
+        <h1 className="text-2xl font-bold tracking-tight text-slate-900">账号资料与会话安全</h1>
+        <p className="mt-1 text-sm text-slate-500">
+          维护账号基础信息、更新 Argon2id 登录密码，并实时管控保存在 Redis 中的活跃登录会话。
+        </p>
+      </div>
+
+      {/* Account Identity Banner */}
+      <div className="card flex flex-col justify-between gap-4 p-5 sm:flex-row sm:items-center">
+        <div className="flex items-center gap-4">
+          <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-blue-600 to-indigo-600 text-lg font-bold text-white shadow-xs">
+            {(me?.nickname || me?.username || 'U').slice(0, 1).toUpperCase()}
+          </span>
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-base font-bold text-slate-900">{me?.nickname ?? '加载中…'}</h2>
+              <span className={me?.role === 'admin' ? 'badge-indigo' : 'badge-blue'}>
+                {me?.role === 'admin' ? '系统管理员' : '标准用户'}
+              </span>
+              <span className="badge-green">状态正常</span>
+            </div>
+            <p className="mt-0.5 text-xs text-slate-500">
+              登录账号：<span className="font-mono text-slate-700">@{me?.username ?? '-'}</span>
+              {me?.email ? ` · 绑定邮箱：${me.email}` : ' · 暂未绑定联系邮箱'}
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2 text-xs text-slate-500">
+          <ShieldCheck className="h-4 w-4 text-emerald-600" />
+          会话采用 HttpOnly 签名 Cookie + Redis 30 分钟滑动续期
+        </div>
       </div>
 
       {error && (
-        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
           {error}
         </div>
       )}
       {message && (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
+        <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/90 px-4 py-3 text-sm font-medium text-emerald-700">
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
           {message}
         </div>
       )}
 
+      {/* Profile + Password Forms */}
       <div className="grid gap-6 lg:grid-cols-2">
         <section className="card p-6">
-          <div className="flex items-center gap-2">
-            <UserRound className="h-4 w-4 text-slate-700" />
-            <h2 className="text-base font-semibold text-slate-900">个人资料</h2>
+          <div className="flex items-center gap-2.5">
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-blue-50 text-blue-600">
+              <UserRound className="h-4 w-4" />
+            </span>
+            <div>
+              <h2 className="text-base font-semibold text-slate-900">基本资料维护</h2>
+              <p className="text-xs text-slate-500">登录用户名（@{me?.username ?? '…'}）创建后不可变更</p>
+            </div>
           </div>
-          <p className="mt-1 text-xs text-slate-500">用户名不可修改：{me?.username ?? '…'}</p>
+
           <form onSubmit={handleProfile} className="mt-5 space-y-4">
             <div>
               <label className="label" htmlFor="nickname">
-                昵称
+                显示昵称 <span className="text-rose-500">*</span>
               </label>
               <input
                 id="nickname"
@@ -143,7 +242,7 @@ export default function SettingsPage() {
             </div>
             <div>
               <label className="label" htmlFor="email">
-                邮箱
+                联系邮箱
               </label>
               <input
                 id="email"
@@ -151,114 +250,218 @@ export default function SettingsPage() {
                 className="input"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="可选"
+                placeholder="可选，例如 user@example.com"
               />
             </div>
-            <button type="submit" disabled={savingProfile} className="btn-primary">
-              {savingProfile ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
-              保存资料
-            </button>
+            <div className="pt-1">
+              <button type="submit" disabled={savingProfile} className="btn-primary">
+                {savingProfile ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+                保存资料变更
+              </button>
+            </div>
           </form>
         </section>
 
         <section className="card p-6">
-          <div className="flex items-center gap-2">
-            <KeyRound className="h-4 w-4 text-slate-700" />
-            <h2 className="text-base font-semibold text-slate-900">修改密码</h2>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-50 text-amber-600">
+                <KeyRound className="h-4 w-4" />
+              </span>
+              <div>
+                <h2 className="text-base font-semibold text-slate-900">修改登录密码</h2>
+                <p className="text-xs text-slate-500">改密成功后将保留当前设备并自动注销其他设备会话</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowPass((v) => !v)}
+              className="btn-secondary btn-sm"
+            >
+              {showPass ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+              {showPass ? '隐藏' : '显示'}
+            </button>
           </div>
-          <p className="mt-1 text-xs text-slate-500">修改成功后会撤销除当前设备外的其他会话。</p>
-          <form onSubmit={handlePassword} className="mt-5 space-y-4">
+
+          <form onSubmit={handlePassword} className="mt-5 space-y-3.5">
             <div>
               <label className="label" htmlFor="old-password">
-                当前密码
+                当前密码 <span className="text-rose-500">*</span>
               </label>
               <input
                 id="old-password"
-                type="password"
+                type={showPass ? 'text' : 'password'}
                 className="input"
                 value={oldPassword}
                 onChange={(e) => setOldPassword(e.target.value)}
                 autoComplete="current-password"
+                placeholder="输入现有登录密码"
                 required
               />
             </div>
-            <div>
-              <label className="label" htmlFor="new-password">
-                新密码
-              </label>
-              <input
-                id="new-password"
-                type="password"
-                className="input"
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                autoComplete="new-password"
-                placeholder="至少 8 个字符"
-                required
-                minLength={8}
-              />
+            <div className="grid gap-3.5 sm:grid-cols-2">
+              <div>
+                <label className="label" htmlFor="new-password">
+                  新密码 <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  id="new-password"
+                  type={showPass ? 'text' : 'password'}
+                  className="input"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  autoComplete="new-password"
+                  placeholder="至少 8 位字符"
+                  required
+                  minLength={8}
+                />
+              </div>
+              <div>
+                <label className="label" htmlFor="confirm-new-password">
+                  确认新密码 <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  id="confirm-new-password"
+                  type={showPass ? 'text' : 'password'}
+                  className="input"
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  autoComplete="new-password"
+                  placeholder="再次输入新密码"
+                  required
+                  minLength={8}
+                />
+              </div>
             </div>
-            <button type="submit" disabled={savingPassword} className="btn-primary">
-              {savingPassword ? <Loader2 className="h-4 w-4 animate-spin" /> : <KeyRound className="h-4 w-4" />}
-              修改密码
-            </button>
+            <div className="pt-1">
+              <button type="submit" disabled={savingPassword} className="btn-primary">
+                {savingPassword ? <Loader2 className="h-4 w-4 animate-spin" /> : <KeyRound className="h-4 w-4" />}
+                确认更新密码
+              </button>
+            </div>
           </form>
         </section>
       </div>
 
+      {/* Active Sessions Table */}
       <section className="card overflow-hidden">
-        <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-6 py-4">
+        <div className="flex flex-col justify-between gap-3 border-b border-slate-200/85 px-6 py-4 sm:flex-row sm:items-center">
           <div>
             <div className="flex items-center gap-2">
-              <MonitorSmartphone className="h-4 w-4 text-slate-700" />
-              <h2 className="text-base font-semibold text-slate-900">登录会话</h2>
+              <MonitorSmartphone className="h-4 w-4 text-blue-600" />
+              <h2 className="text-base font-semibold text-slate-900">Redis 活跃登录会话列表</h2>
+              <span className="badge-blue">{sessions.length} 台在线设备</span>
             </div>
             <p className="mt-1 text-xs text-slate-500">
-              会话保存在 Redis 中，闲置 30 分钟自动过期；可随时撤销可疑会话。
+              服务端实时维护 <code className="font-mono">sess:{'{sid}'}</code> 状态；闲置超过 30 分钟自动销毁，亦可随时手动踢出可疑终端。
             </p>
           </div>
-          <span className="badge-slate">{sessions.length} 个活跃会话</span>
+          {otherSessionCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setRevokeOthersOpen(true)}
+              className="btn-danger btn-sm shrink-0"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              一键下线其他设备 ({otherSessionCount})
+            </button>
+          )}
         </div>
+
         <div className="overflow-x-auto">
           <table className="table-base">
             <thead>
               <tr>
-                <th>会话</th>
-                <th>IP</th>
-                <th>客户端</th>
+                <th>客户端与设备</th>
+                <th>脱敏会话标识</th>
+                <th>来源 IP</th>
                 <th>最近活跃</th>
-                <th>登录时间</th>
+                <th>签发时间</th>
                 <th className="text-right">操作</th>
               </tr>
             </thead>
             <tbody>
-              {sessions.map((session) => (
-                <tr key={session.id}>
-                  <td className="font-mono text-xs">
-                    {session.sidMasked}
-                    {session.current && <span className="badge-green ml-2">当前设备</span>}
-                  </td>
-                  <td className="font-mono text-xs">{session.ip}</td>
-                  <td className="max-w-xs truncate text-xs text-slate-500" title={session.userAgent}>
-                    {session.userAgent}
-                  </td>
-                  <td className="whitespace-nowrap text-xs">{formatDateTime(session.lastSeenAt)}</td>
-                  <td className="whitespace-nowrap text-xs">{formatDateTime(session.createdAt)}</td>
-                  <td className="text-right">
-                    <button
-                      type="button"
-                      onClick={() => revokeSession(session)}
-                      className="btn-danger btn-sm"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" /> 撤销
-                    </button>
+              {loading ? (
+                <tr>
+                  <td colSpan={6} className="py-10 text-center text-xs text-slate-400">
+                    <Loader2 className="mr-1.5 inline h-4 w-4 animate-spin text-blue-600" /> 加载会话列表中…
                   </td>
                 </tr>
-              ))}
+              ) : (
+                sessions.map((session) => {
+                  const uaInfo = describeUserAgent(session.userAgent);
+                  return (
+                    <tr key={session.id}>
+                      <td>
+                        <div className="flex items-center gap-2.5">
+                          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-600">
+                            <Laptop className="h-4 w-4" />
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-semibold text-slate-800">{uaInfo.summary}</span>
+                              {session.current && <span className="badge-green">当前设备</span>}
+                            </div>
+                            <p
+                              className="max-w-xs truncate text-[11px] text-slate-400"
+                              title={session.userAgent}
+                            >
+                              {session.userAgent || '-'}
+                            </p>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="font-mono text-xs text-slate-600">{session.sidMasked}</td>
+                      <td className="font-mono text-xs text-slate-600">{session.ip}</td>
+                      <td className="whitespace-nowrap text-xs">
+                        <span className="font-medium text-slate-700">{formatRelativeTime(session.lastSeenAt)}</span>
+                        <span className="block text-[11px] text-slate-400">{formatDateTime(session.lastSeenAt)}</span>
+                      </td>
+                      <td className="whitespace-nowrap text-xs text-slate-500">
+                        {formatDateTime(session.createdAt)}
+                      </td>
+                      <td className="text-right">
+                        <button
+                          type="button"
+                          onClick={() => setRevokingTarget(session)}
+                          className="btn-danger btn-sm"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          {session.current ? '注销本机' : '踢下线'}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
             </tbody>
           </table>
         </div>
       </section>
+
+      <ConfirmDialog
+        open={Boolean(revokingTarget)}
+        title={revokingTarget?.current ? '确认注销当前设备会话' : '确认强制下线该设备'}
+        description={
+          revokingTarget?.current
+            ? '撤销本机当前会话后，你的 Cookie 与 Redis 会话将立即销毁，需重新登录。'
+            : `确定撤销会话 ${revokingTarget?.sidMasked ?? ''}（IP: ${revokingTarget?.ip ?? '-'}）吗？该设备下次请求将立即返回 401 未登录。`
+        }
+        confirmLabel={revokingTarget?.current ? '确认退出本机' : '确认踢下线'}
+        loading={revokePending}
+        onConfirm={() => void confirmRevokeSingle()}
+        onCancel={() => setRevokingTarget(null)}
+      />
+
+      <ConfirmDialog
+        open={revokeOthersOpen}
+        title="确认下线其他所有设备"
+        description={`将保留你当前正在使用的浏览器会话，并立即清除其余 ${otherSessionCount} 个已登录设备的 Redis 会话凭证。`}
+        confirmLabel="确认清理其他会话"
+        loading={revokePending}
+        onConfirm={() => void confirmRevokeOthers()}
+        onCancel={() => setRevokeOthersOpen(false)}
+      />
     </div>
   );
 }

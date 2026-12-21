@@ -43,7 +43,7 @@ export async function GET(request: NextRequest) {
         expiresAt: endpoints.expiresAt,
         createdAt: endpoints.createdAt,
         updatedAt: endpoints.updatedAt,
-        requestCount: sql<number>`(select count(*)::int from ${capturedRequests} cr where cr.endpoint_id = ${endpoints.id})`,
+        requestCount: sql<number>`(select count(*)::int from "captured_requests" cr where cr.endpoint_id = "endpoints"."id")`,
       })
       .from(endpoints)
       .where(where)

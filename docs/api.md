@@ -29,7 +29,8 @@
 | 修改资料 | PUT | `/api/auth/profile` | JSON: `{nickname, email?}` | 更新后的用户信息 | — |
 | 修改密码 | PUT | `/api/auth/password` | JSON: `{oldPassword, newPassword}` | `null` | 旧密码错误 400；保留当前会话、撤销其他会话 |
 | 会话列表 | GET | `/api/auth/sessions` | 无 | `[{id, sidMasked, ip, userAgent, createdAt, lastSeenAt, current}]` | `id` 仅在本人鉴权接口返回，用于撤销 |
-| 撤销会话 | DELETE | `/api/auth/sessions/{sid}` | Path: `sid` | `null` | 仅可撤销本人会话；当前会话撤销后清除 Cookie |
+| 批量撤销其他会话 | DELETE | `/api/auth/sessions` | 无 | `null` | 保留当前设备会话，撤销本人其余活跃会话 |
+| 撤销指定会话 | DELETE | `/api/auth/sessions/{sid}` | Path: `sid` | `null` | 仅可撤销本人会话；当前会话撤销后清除 Cookie |
 
 ## 2. Webhook 端点与捕获
 
@@ -42,7 +43,8 @@
 | 删除端点 | DELETE | `/api/endpoints/{id}` | Path: `id` | `null` | 级联删除规则、抓包与重放记录 |
 | **接收 Webhook** | GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS | `/hook/{token}` | 任意 Query/Header/Body；Path: `token` | 命中规则时返回规则定义的状态码/响应头/响应体；未命中默认 `{received:true, requestId}` | 公开；停用/过期 404；限流 429；Body 超限 413 |
 | 捕获请求列表 | GET | `/api/endpoints/{id}/requests` | Query: `page, pageSize, method?, q?` | 分页请求摘要（不含 body/headers） | `q` 模糊匹配 path/body |
-| 捕获请求详情 | GET | `/api/requests/{id}` | Path: `id` | 完整请求（`query, headers, body, matchedRuleId, responseStatus...`） | 越权 404 |
+| 清空端点请求 | DELETE | `/api/endpoints/{id}/requests` | Path: `id` | `null` | 清空该端点全部捕获记录，保留规则配置 |
+| 捕获请求详情 | GET | `/api/requests/{id}` | Path: `id` | 完整请求（`query, headers, body, matchedRuleId, matchedRuleName, replays...`） | 越权 404 |
 | 删除请求 | DELETE | `/api/requests/{id}` | Path: `id` | `null` | 级联删除重放记录 |
 | 实时流 | GET | `/api/endpoints/{id}/stream` | Header: `Accept: text/event-stream` | SSE：`event: connected / request / ping`，`data` 为 JSON | 需登录且校验端点归属 |
 | 重放请求 | POST | `/api/requests/{id}/replay` | JSON: `{targetUrl}` | `{replayId, targetUrl, status, durationMs, headers, body, bodyTruncated}` | 不跟随重定向；内网/回环/保留地址会被 SSRF 策略拒绝（400） |
