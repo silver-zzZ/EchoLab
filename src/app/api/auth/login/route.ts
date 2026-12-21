@@ -45,7 +45,7 @@ export async function POST(request: NextRequest) {
 
     const passwordOk = row ? await verifyPassword(row.passwordHash, data.password) : false;
 
-    if (!row || !passwordOk || row.status !== 'active') {
+    if (!row || !passwordOk) {
       await recordLoginFailure(failKey, env.loginWindowSeconds);
       await auditFromRequest(
         request,
@@ -53,6 +53,22 @@ export async function POST(request: NextRequest) {
         { action: 'auth.login', resourceType: 'user', resourceId: row?.id ?? null, result: 'failure' },
       );
       throw new ApiError(401, '用户名或密码错误');
+    }
+
+    if (row.status !== 'active') {
+      await recordLoginFailure(failKey, env.loginWindowSeconds);
+      await auditFromRequest(
+        request,
+        { id: row.id, username: row.username },
+        {
+          action: 'auth.login',
+          resourceType: 'user',
+          resourceId: row.id,
+          result: 'failure',
+          detail: { reason: 'account_disabled' },
+        },
+      );
+      throw new ApiError(403, '该账号已被禁用，请联系管理员');
     }
 
     await clearLoginFailures(failKey);

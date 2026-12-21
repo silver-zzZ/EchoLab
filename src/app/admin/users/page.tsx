@@ -6,6 +6,8 @@ import {
   ChevronLeft,
   ChevronRight,
   Loader2,
+  Pencil,
+  Plus,
   RotateCcw,
   Search,
   Trash2,
@@ -14,7 +16,7 @@ import {
   UserX,
 } from 'lucide-react';
 import { apiFetch, formatDateTime } from '@/lib/client';
-import { ConfirmDialog } from '@/components/Modal';
+import { ConfirmDialog, Modal } from '@/components/Modal';
 
 type AdminUser = {
   id: string;
@@ -48,6 +50,22 @@ export default function AdminUsersPage() {
     nextStatus?: 'active' | 'disabled';
   } | null>(null);
   const [actionPending, setActionPending] = useState(false);
+
+  // Create user modal
+  const [createOpen, setCreateOpen] = useState(false);
+  const [newUsername, setNewUsername] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [newNickname, setNewNickname] = useState('');
+  const [newEmail, setNewEmail] = useState('');
+  const [newRole, setNewRole] = useState<'user' | 'admin'>('user');
+  const [creating, setCreating] = useState(false);
+
+  // Edit user modal
+  const [editingUser, setEditingUser] = useState<AdminUser | null>(null);
+  const [editNickname, setEditNickname] = useState('');
+  const [editEmail, setEditEmail] = useState('');
+  const [editRole, setEditRole] = useState<'user' | 'admin'>('user');
+  const [savingEdit, setSavingEdit] = useState(false);
 
   const flash = useCallback((msg: string) => {
     setNotice(msg);
@@ -99,6 +117,70 @@ export default function AdminUsersPage() {
     setPage(1);
   }
 
+  async function handleCreateUser(event: FormEvent) {
+    event.preventDefault();
+    setCreating(true);
+    setError('');
+    try {
+      const created = await apiFetch<AdminUser>('/api/admin/users', {
+        method: 'POST',
+        body: JSON.stringify({
+          username: newUsername.trim(),
+          password: newPassword,
+          nickname: newNickname.trim() || undefined,
+          email: newEmail.trim() || undefined,
+          role: newRole,
+        }),
+      });
+      setCreateOpen(false);
+      setNewUsername('');
+      setNewPassword('');
+      setNewNickname('');
+      setNewEmail('');
+      setNewRole('user');
+      flash(`已新增用户 @${created.username}`);
+      await load(1, appliedKeyword, status);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '创建用户失败');
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  function openEditUser(user: AdminUser) {
+    setEditingUser(user);
+    setEditNickname(user.nickname);
+    setEditEmail(user.email ?? '');
+    setEditRole(user.role === 'admin' ? 'admin' : 'user');
+  }
+
+  async function handleSaveUserEdit(event: FormEvent) {
+    event.preventDefault();
+    if (!editingUser) return;
+    setSavingEdit(true);
+    setError('');
+    try {
+      const payload: Record<string, unknown> = {
+        nickname: editNickname.trim(),
+        email: editEmail.trim() || null,
+      };
+      if (editingUser.id !== currentUserId) {
+        payload.role = editRole;
+      }
+      await apiFetch(`/api/admin/users/${editingUser.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      });
+      setEditingUser(null);
+      flash(`已保存用户 @${editingUser.username} 的资料与权限设置`);
+      await load(page, appliedKeyword, status);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '保存失败');
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
   async function executeConfirmedAction() {
     if (!confirmAction) return;
     setActionPending(true);
@@ -132,11 +214,16 @@ export default function AdminUsersPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900">平台用户管理</h1>
-        <p className="mt-1 text-sm text-slate-500">
-          检索注册用户、管控账号启用/禁用状态或执行逻辑删除；禁用或删除会同步清除 Redis 会话并停用名下端点。
-        </p>
+      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900">平台用户管理</h1>
+          <p className="mt-1 text-sm text-slate-500">
+            支持新增用户、维护昵称邮箱与角色权限、启用/禁用或逻辑删除；删除后自动释放用户名并销毁会话。
+          </p>
+        </div>
+        <button type="button" onClick={() => setCreateOpen(true)} className="btn-primary shrink-0">
+          <Plus className="h-4 w-4" /> 新增用户
+        </button>
       </div>
 
       {/* Search & Status Filter */}
@@ -269,11 +356,25 @@ export default function AdminUsersPage() {
                   </td>
                   <td>
                     {user.id === currentUserId ? (
-                      <div className="flex justify-end">
-                        <span className="badge-slate">当前登录账号</span>
+                      <div className="flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openEditUser(user)}
+                          className="btn-secondary btn-sm"
+                        >
+                          <Pencil className="h-3.5 w-3.5" /> 编辑
+                        </button>
+                        <span className="badge-slate">当前账号</span>
                       </div>
                     ) : (
                       <div className="flex justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => openEditUser(user)}
+                          className="btn-secondary btn-sm"
+                        >
+                          <Pencil className="h-3.5 w-3.5" /> 编辑
+                        </button>
                         {user.status === 'active' ? (
                           <button
                             type="button"
@@ -342,6 +443,147 @@ export default function AdminUsersPage() {
           </div>
         </div>
       </section>
+
+      {/* Create User Modal */}
+      <Modal
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        title="管理员新增用户"
+        subtitle="直接创建平台账号并分配系统角色，密码采用 Argon2id 哈希存储"
+      >
+        <form onSubmit={handleCreateUser} className="space-y-4">
+          <div className="grid gap-3.5 sm:grid-cols-2">
+            <div>
+              <label className="label">
+                用户名 <span className="text-rose-500">*</span>
+              </label>
+              <input
+                className="input"
+                value={newUsername}
+                onChange={(e) => setNewUsername(e.target.value)}
+                placeholder="3–32 位字母/数字/下划线"
+                required
+                minLength={3}
+                maxLength={32}
+                pattern="^[a-zA-Z0-9_]+$"
+              />
+            </div>
+            <div>
+              <label className="label">系统角色</label>
+              <select
+                className="input"
+                value={newRole}
+                onChange={(e) => setNewRole(e.target.value as 'user' | 'admin')}
+              >
+                <option value="user">普通用户 (user)</option>
+                <option value="admin">系统管理员 (admin)</option>
+              </select>
+            </div>
+          </div>
+          <div className="grid gap-3.5 sm:grid-cols-2">
+            <div>
+              <label className="label">显示昵称</label>
+              <input
+                className="input"
+                value={newNickname}
+                onChange={(e) => setNewNickname(e.target.value)}
+                placeholder="可选，默认同用户名"
+                maxLength={64}
+              />
+            </div>
+            <div>
+              <label className="label">联系邮箱</label>
+              <input
+                type="email"
+                className="input"
+                value={newEmail}
+                onChange={(e) => setNewEmail(e.target.value)}
+                placeholder="可选"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="label">
+              初始密码 <span className="text-rose-500">*</span>
+            </label>
+            <input
+              type="password"
+              className="input"
+              value={newPassword}
+              onChange={(e) => setNewPassword(e.target.value)}
+              placeholder="至少 8 位字符"
+              required
+              minLength={8}
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setCreateOpen(false)} className="btn-secondary">
+              取消
+            </button>
+            <button type="submit" disabled={creating} className="btn-primary">
+              {creating && <Loader2 className="h-4 w-4 animate-spin" />}
+              确认创建
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Edit User Modal */}
+      <Modal
+        open={Boolean(editingUser)}
+        onClose={() => setEditingUser(null)}
+        title="维护用户信息与权限"
+        subtitle={editingUser ? `账号: @${editingUser.username}` : undefined}
+      >
+        <form onSubmit={handleSaveUserEdit} className="space-y-4">
+          <div>
+            <label className="label">
+              显示昵称 <span className="text-rose-500">*</span>
+            </label>
+            <input
+              className="input"
+              value={editNickname}
+              onChange={(e) => setEditNickname(e.target.value)}
+              required
+              maxLength={64}
+            />
+          </div>
+          <div>
+            <label className="label">联系邮箱</label>
+            <input
+              type="email"
+              className="input"
+              value={editEmail}
+              onChange={(e) => setEditEmail(e.target.value)}
+              placeholder="留空清空邮箱"
+            />
+          </div>
+          <div>
+            <label className="label">系统角色</label>
+            <select
+              className="input"
+              value={editRole}
+              disabled={editingUser?.id === currentUserId}
+              onChange={(e) => setEditRole(e.target.value as 'user' | 'admin')}
+            >
+              <option value="user">普通用户 (user)</option>
+              <option value="admin">系统管理员 (admin)</option>
+            </select>
+            {editingUser?.id === currentUserId && (
+              <p className="mt-1 text-[11px] text-slate-400">当前登录管理员不可自行降级角色</p>
+            )}
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setEditingUser(null)} className="btn-secondary">
+              取消
+            </button>
+            <button type="submit" disabled={savingEdit} className="btn-primary">
+              {savingEdit && <Loader2 className="h-4 w-4 animate-spin" />}
+              保存变更
+            </button>
+          </div>
+        </form>
+      </Modal>
 
       <ConfirmDialog
         open={Boolean(confirmAction)}

@@ -2,8 +2,18 @@ import type { NextRequest } from 'next/server';
 import { and, desc, eq, ilike, isNull, or, sql } from 'drizzle-orm';
 import { db } from '@/lib/db';
 import { endpoints, users } from '@/db/schema';
-import { handleApiError, ok, parsePagination } from '@/lib/api';
+import {
+  ApiError,
+  assertSameOrigin,
+  handleApiError,
+  ok,
+  parseJsonBody,
+  parsePagination,
+} from '@/lib/api';
 import { requireApiAdmin } from '@/lib/auth';
+import { hashPassword } from '@/lib/password';
+import { adminUserCreateSchema } from '@/lib/validators';
+import { auditFromRequest } from '@/lib/audit';
 
 export const dynamic = 'force-dynamic';
 
@@ -47,6 +57,59 @@ export async function GET(request: NextRequest) {
       .offset(offset);
 
     return ok({ total: countRow?.total ?? 0, page, pageSize, records });
+  } catch (error) {
+    return handleApiError(error);
+  }
+}
+
+export async function POST(request: NextRequest) {
+  try {
+    assertSameOrigin(request);
+    const auth = await requireApiAdmin(request);
+    const data = await parseJsonBody(request, adminUserCreateSchema);
+
+    const existing = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.username, data.username))
+      .limit(1);
+    if (existing.length > 0) {
+      throw new ApiError(409, '该用户名已被占用');
+    }
+
+    const passwordHash = await hashPassword(data.password);
+    const [created] = await db
+      .insert(users)
+      .values({
+        username: data.username,
+        passwordHash,
+        nickname: data.nickname ?? data.username,
+        email: data.email ?? null,
+        role: data.role,
+        status: 'active',
+      })
+      .returning({
+        id: users.id,
+        username: users.username,
+        nickname: users.nickname,
+        email: users.email,
+        role: users.role,
+        status: users.status,
+        createdAt: users.createdAt,
+      });
+
+    await auditFromRequest(
+      request,
+      { id: auth.user.id, username: auth.user.username },
+      {
+        action: 'admin.user_create',
+        resourceType: 'user',
+        resourceId: created.id,
+        detail: { username: created.username, role: created.role },
+      },
+    );
+
+    return ok(created, { status: 201 });
   } catch (error) {
     return handleApiError(error);
   }

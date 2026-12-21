@@ -16,7 +16,7 @@ import {
   UserRound,
 } from 'lucide-react';
 import { apiFetch, describeUserAgent, formatDateTime, formatRelativeTime } from '@/lib/client';
-import { ConfirmDialog } from '@/components/Modal';
+import { ConfirmDialog, Modal } from '@/components/Modal';
 
 type Me = {
   id: string;
@@ -56,6 +56,10 @@ export default function SettingsPage() {
   const [revokingTarget, setRevokingTarget] = useState<SessionInfo | null>(null);
   const [revokeOthersOpen, setRevokeOthersOpen] = useState(false);
   const [revokePending, setRevokePending] = useState(false);
+
+  const [selfDeleteOpen, setSelfDeleteOpen] = useState(false);
+  const [selfDeletePassword, setSelfDeletePassword] = useState('');
+  const [selfDeleting, setSelfDeleting] = useState(false);
 
   const flash = useCallback((msg: string) => {
     setMessage(msg);
@@ -161,6 +165,24 @@ export default function SettingsPage() {
       setError(err instanceof Error ? err.message : '批量下线失败');
     } finally {
       setRevokePending(false);
+    }
+  }
+
+  async function handleSelfDelete(event: FormEvent) {
+    event.preventDefault();
+    setSelfDeleting(true);
+    setError('');
+    try {
+      await apiFetch('/api/auth/me', {
+        method: 'DELETE',
+        body: JSON.stringify({ password: selfDeletePassword }),
+      });
+      window.location.href = '/login';
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '注销账号失败');
+      setSelfDeleteOpen(false);
+    } finally {
+      setSelfDeleting(false);
     }
   }
 
@@ -438,6 +460,60 @@ export default function SettingsPage() {
           </table>
         </div>
       </section>
+
+      {/* Self Account Cancellation */}
+      <section className="card flex flex-col justify-between gap-4 border-rose-200/70 bg-rose-50/20 p-6 sm:flex-row sm:items-center">
+        <div>
+          <h2 className="text-sm font-semibold text-slate-900">注销当前账号</h2>
+          <p className="mt-1 text-xs text-slate-500">
+            验证当前登录密码后逻辑删除本账号，立即销毁全部活跃会话并自动停用名下所有 Webhook 端点。
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setSelfDeletePassword('');
+            setSelfDeleteOpen(true);
+          }}
+          className="btn-danger btn-sm shrink-0"
+        >
+          <Trash2 className="h-3.5 w-3.5" /> 申请注销账号
+        </button>
+      </section>
+
+      <Modal
+        open={selfDeleteOpen}
+        onClose={() => setSelfDeleteOpen(false)}
+        title="确认注销并删除当前账号"
+        subtitle="此操作不可撤销，请输入当前登录密码确认身份"
+        maxWidth="max-w-md"
+      >
+        <form onSubmit={handleSelfDelete} className="space-y-4">
+          <p className="text-xs leading-relaxed text-slate-600">
+            注销后账号 <span className="font-mono font-semibold">@{me?.username}</span> 将立即退出登录并停用所有名下端点，原用户名将被释放。
+          </p>
+          <div>
+            <label className="label">当前登录密码</label>
+            <input
+              type="password"
+              className="input"
+              value={selfDeletePassword}
+              onChange={(e) => setSelfDeletePassword(e.target.value)}
+              placeholder="输入当前登录密码确认注销"
+              required
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-1">
+            <button type="button" onClick={() => setSelfDeleteOpen(false)} className="btn-secondary">
+              取消
+            </button>
+            <button type="submit" disabled={selfDeleting} className="btn-danger">
+              {selfDeleting && <Loader2 className="h-4 w-4 animate-spin" />}
+              确认注销账号
+            </button>
+          </div>
+        </form>
+      </Modal>
 
       <ConfirmDialog
         open={Boolean(revokingTarget)}

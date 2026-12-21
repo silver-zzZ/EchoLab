@@ -118,6 +118,24 @@ export const adminUserStatusSchema = z.object({
   status: z.enum(['active', 'disabled']),
 });
 
+export const adminUserCreateSchema = z.object({
+  username: usernameSchema,
+  password: passwordSchema,
+  nickname: z.string().trim().min(1).max(64).optional(),
+  email: optionalEmail,
+  role: z.enum(['user', 'admin']).default('user'),
+});
+
+export const adminUserUpdateSchema = z.object({
+  nickname: z.string().trim().min(1, '昵称不能为空').max(64).optional(),
+  email: optionalEmail,
+  role: z.enum(['user', 'admin']).optional(),
+});
+
+export const selfAccountDeleteSchema = z.object({
+  password: z.string().min(1, '请输入当前登录密码确认注销').max(128),
+});
+
 export const sessionSidSchema = z.string().regex(/^[A-Za-z0-9_-]{20,100}$/);
 
 export const hookQuerySchema = {

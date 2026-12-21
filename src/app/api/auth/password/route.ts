@@ -26,6 +26,17 @@ export async function PUT(request: NextRequest) {
       .where(eq(users.id, auth.user.id))
       .limit(1);
     if (!row || !(await verifyPassword(row.passwordHash, data.oldPassword))) {
+      await auditFromRequest(
+        request,
+        { id: auth.user.id, username: auth.user.username },
+        {
+          action: 'auth.password_change',
+          resourceType: 'user',
+          resourceId: auth.user.id,
+          result: 'failure',
+          detail: { reason: 'invalid_old_password' },
+        },
+      );
       throw new ApiError(400, '当前密码不正确');
     }
 

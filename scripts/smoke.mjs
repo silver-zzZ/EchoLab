@@ -129,9 +129,16 @@ async function main() {
   const matched = listReq2.json?.data?.records?.find((r) => r.matchedRuleId === rule.id);
   assert(Boolean(matched), 'request matched to rule is recorded');
 
+  const hookSubpath = await fetch(`${hookUrl}/v1/orders/paid`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ event: 'smoke.needle', sub: true }),
+  });
+  assert(hookSubpath.status === 201, 'sub-path webhook /hook/{token}/v1/orders/paid matches rule and returns 201');
+
   const listEndpoints = await demo.request('/api/endpoints?page=1&pageSize=20');
   const epRow = listEndpoints.json?.data?.records?.find((e) => e.id === endpoint.id);
-  assert(epRow && epRow.requestCount >= 2, 'GET /api/endpoints accurately counts captured requests');
+  assert(epRow && epRow.requestCount >= 3, 'GET /api/endpoints accurately counts captured requests including sub-paths');
 
   const replayBlocked = await demo.request(`/api/requests/${capturedId}/replay`, {
     method: 'POST',
@@ -145,10 +152,14 @@ async function main() {
     'GET /api/auth/sessions lists active sessions',
   );
 
-  const audit = await demo.request('/api/audit/me?page=1&pageSize=10');
+  const audit = await demo.request('/api/audit/me?page=1&pageSize=20');
   assert(
     audit.status === 200 && audit.json?.data?.records?.some((r) => r.action === 'endpoint.create'),
     'audit log records endpoint.create',
+  );
+  assert(
+    audit.json?.data?.records?.some((r) => r.action === 'request.replay' && r.result === 'failure'),
+    'audit log records blocked SSRF replay attempt as failure',
   );
 
   const other = new Session('other');
@@ -178,6 +189,70 @@ async function main() {
     method: 'GET',
   });
   assert(blockedUser.status === 405 || blockedUser.status === 404, 'admin user status endpoint rejects GET');
+
+  // Admin create, edit, disable, delete, and re-register lifecycle test
+  const managedUsername = `managed_${Date.now()}`;
+  const adminCreate = await admin.request('/api/admin/users', {
+    method: 'POST',
+    body: JSON.stringify({
+      username: managedUsername,
+      password: 'ManagedUser@123',
+      nickname: 'Before Edit',
+      email: 'managed@echolab.local',
+      role: 'user',
+    }),
+  });
+  assert(adminCreate.status === 201 && adminCreate.json?.data?.id, 'POST /api/admin/users creates user');
+  const managedId = adminCreate.json.data.id;
+
+  const adminPatch = await admin.request(`/api/admin/users/${managedId}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ nickname: 'After Edit', email: 'edited@echolab.local' }),
+  });
+  assert(adminPatch.status === 200 && adminPatch.json?.data?.nickname === 'After Edit', 'PATCH /api/admin/users/{id} updates user profile');
+
+  const adminDisable = await admin.request(`/api/admin/users/${managedId}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify({ status: 'disabled' }),
+  });
+  assert(adminDisable.status === 200, 'PATCH /api/admin/users/{id}/status disables user');
+
+  const disabledSession = new Session('disabled_check');
+  const disabledLogin = await disabledSession.request('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ username: managedUsername, password: 'ManagedUser@123' }),
+  });
+  assert(disabledLogin.status === 403, 'disabled user cannot login (403)');
+
+  const adminDel = await admin.request(`/api/admin/users/${managedId}`, { method: 'DELETE' });
+  assert(adminDel.status === 200, 'DELETE /api/admin/users/{id} soft-deletes user');
+
+  // Re-registering the same username must succeed (ghost 409 regression check) + self-delete check
+  const reReg = await disabledSession.request('/api/auth/register', {
+    method: 'POST',
+    body: JSON.stringify({ username: managedUsername, password: 'ManagedUser@123', nickname: 'ReRegistered' }),
+  });
+  assert(reReg.status === 201, 'deleted username is released and can re-register cleanly');
+  await disabledSession.login(managedUsername, 'ManagedUser@123');
+
+  const selfDelWrongPass = await disabledSession.request('/api/auth/me', {
+    method: 'DELETE',
+    body: JSON.stringify({ password: 'WrongPassword!' }),
+  });
+  assert(selfDelWrongPass.status === 400, 'DELETE /api/auth/me rejects wrong password');
+
+  const selfDelOk = await disabledSession.request('/api/auth/me', {
+    method: 'DELETE',
+    body: JSON.stringify({ password: 'ManagedUser@123' }),
+  });
+  assert(selfDelOk.status === 200, 'DELETE /api/auth/me self-cancels account');
+  const afterSelfDel = await disabledSession.request('/api/auth/me');
+  assert(afterSelfDel.status === 401, 'session is immediately revoked after self account deletion');
+
+  // Also clean up temporary `other` smoke user so user table stays tidy
+  if (reg.json?.data?.id) {
+    await admin.request(`/api/admin/users/${reg.json.data.id}`, { method: 'DELETE' });
+  }
 
   const delEndpoint = await demo.request(`/api/endpoints/${endpoint.id}`, { method: 'DELETE' });
   assert(delEndpoint.status === 200, 'DELETE endpoint succeeds');

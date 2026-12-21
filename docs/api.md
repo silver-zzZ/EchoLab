@@ -26,6 +26,7 @@
 | 登录 | POST | `/api/auth/login` | JSON: `{username, password}` | `{id, username, nickname, email, role}` + `Set-Cookie` | 失败 401；失败过多 429 |
 | 登出 | POST | `/api/auth/logout` | 无 | `null` | 删除 Redis 会话并清除 Cookie |
 | 当前用户 | GET | `/api/auth/me` | 无 | `{id, username, nickname, email, role, status}` | 未登录 401 |
+| 自助注销账号 | DELETE | `/api/auth/me` | JSON: `{password}` | `null` | 校验密码后逻辑删除账号、释放用户名、清会话并停用端点 |
 | 修改资料 | PUT | `/api/auth/profile` | JSON: `{nickname, email?}` | 更新后的用户信息 | — |
 | 修改密码 | PUT | `/api/auth/password` | JSON: `{oldPassword, newPassword}` | `null` | 旧密码错误 400；保留当前会话、撤销其他会话 |
 | 会话列表 | GET | `/api/auth/sessions` | 无 | `[{id, sidMasked, ip, userAgent, createdAt, lastSeenAt, current}]` | `id` 仅在本人鉴权接口返回，用于撤销 |
@@ -41,7 +42,7 @@
 | 端点详情 | GET | `/api/endpoints/{id}` | Path: `id` | 端点 + `hookPath, requestCount, ruleCount` | 越权返回 404 |
 | 更新/启停端点 | PATCH | `/api/endpoints/{id}` | JSON: `{name?, description?, isActive?, expiresAt?}` | 更新后的端点 | — |
 | 删除端点 | DELETE | `/api/endpoints/{id}` | Path: `id` | `null` | 级联删除规则、抓包与重放记录 |
-| **接收 Webhook** | GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS | `/hook/{token}` | 任意 Query/Header/Body；Path: `token` | 命中规则时返回规则定义的状态码/响应头/响应体；未命中默认 `{received:true, requestId}` | 公开；停用/过期 404；限流 429；Body 超限 413 |
+| **接收 Webhook** | GET/POST/PUT/PATCH/DELETE/HEAD/OPTIONS | `/hook/{token}` 或 `/hook/{token}/*` | 任意 Query/Header/Body；Path: `token` 及可选子路径 | 命中规则时返回规则定义的状态码/响应头/响应体；未命中默认 `{received:true, requestId}` | 公开；停用/过期 404；限流 429；Body 超限 413 |
 | 捕获请求列表 | GET | `/api/endpoints/{id}/requests` | Query: `page, pageSize, method?, q?` | 分页请求摘要（不含 body/headers） | `q` 模糊匹配 path/body |
 | 清空端点请求 | DELETE | `/api/endpoints/{id}/requests` | Path: `id` | `null` | 清空该端点全部捕获记录，保留规则配置 |
 | 捕获请求详情 | GET | `/api/requests/{id}` | Path: `id` | 完整请求（`query, headers, body, matchedRuleId, matchedRuleName, replays...`） | 越权 404 |
@@ -103,5 +104,7 @@
 | --- | --- | --- | --- | --- |
 | 全站统计 | GET | `/api/admin/stats` | 无 | `{users, endpoints, requests, replays, auditLogs, trend:[{day,count}]}` |
 | 用户列表 | GET | `/api/admin/users` | Query: `page, pageSize, keyword?, status?(active/disabled)` | 分页用户（含 `endpointCount`，不含密码哈希） |
+| 新增用户 | POST | `/api/admin/users` | JSON: `{username, password, nickname?, email?, role?}` | 创建后的用户信息 |
+| 维护用户信息/角色 | PATCH | `/api/admin/users/{id}` | JSON: `{nickname?, email?, role?}` | 更新后的用户信息；不可自行降级，保留至少一名可用管理员 |
 | 启用/禁用用户 | PATCH | `/api/admin/users/{id}/status` | JSON: `{status: "active"|"disabled"}` | `null`；不能操作自己；禁用会撤销全部会话并停用该用户所有端点；保留至少一名可用管理员 |
-| 删除用户 | DELETE | `/api/admin/users/{id}` | Path: `id` | `null`；逻辑删除并撤会话、停用端点；不能删除自己；保留至少一名可用管理员 |
+| 删除用户 | DELETE | `/api/admin/users/{id}` | Path: `id` | `null`；逻辑删除、释放原用户名并撤会话、停用端点；不能删除自己；保留至少一名可用管理员 |

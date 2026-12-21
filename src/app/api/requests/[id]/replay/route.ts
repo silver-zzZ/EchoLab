@@ -50,6 +50,17 @@ export async function POST(
       });
     } catch (error) {
       if (error instanceof SsrfError) {
+        await auditFromRequest(
+          request,
+          { id: auth.user.id, username: auth.user.username },
+          {
+            action: 'request.replay',
+            resourceType: 'request',
+            resourceId: requestId,
+            result: 'failure',
+            detail: { targetUrl: data.targetUrl, reason: error.message },
+          },
+        );
         throw new ApiError(400, error.message);
       }
       throw error;
