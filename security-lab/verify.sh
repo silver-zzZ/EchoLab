@@ -43,6 +43,15 @@ fi
 
 mkdir -p "$EVIDENCE_DIR"
 
+if command -v python3 >/dev/null 2>&1 && python3 -c "import sys" >/dev/null 2>&1; then
+  PYTHON_BIN="python3"
+elif command -v python >/dev/null 2>&1 && python -c "import sys" >/dev/null 2>&1; then
+  PYTHON_BIN="python"
+else
+  echo "Error: python3 or python is required to run poc.py" >&2
+  exit 1
+fi
+
 fail=0
 
 check_http_baseline() {
@@ -61,7 +70,7 @@ run_vuln() {
   echo "=== CVE-2026-44578 VULNERABLE target (${VULN_TARGET}) ==="
   check_http_baseline "vuln" "http://${VULN_TARGET}/" || fail=1
   local out rc
-  out="$(python3 "$POC" --target "$VULN_TARGET" 2>&1)"
+  out="$("$PYTHON_BIN" "$POC" --target "$VULN_TARGET" 2>&1)"
   rc=$?
   echo "$out" | tee "${EVIDENCE_DIR}/vuln-$(date +%Y%m%d-%H%M%S).log"
   if [[ $rc -eq 0 ]] && echo "$out" | grep -q "VULNERABLE"; then
@@ -76,7 +85,7 @@ run_fixed() {
   echo "=== CVE-2026-44578 FIXED target (${FIXED_TARGET}) ==="
   check_http_baseline "fixed" "http://${FIXED_TARGET}/" || fail=1
   local out rc
-  out="$(python3 "$POC" --target "$FIXED_TARGET" 2>&1)"
+  out="$("$PYTHON_BIN" "$POC" --target "$FIXED_TARGET" 2>&1)"
   rc=$?
   echo "$out" | tee "${EVIDENCE_DIR}/fixed-$(date +%Y%m%d-%H%M%S).log"
   if [[ $rc -ne 0 ]] && ! echo "$out" | grep -q "LAB-FAKE-"; then
@@ -90,7 +99,7 @@ run_fixed() {
 run_nginx() {
   echo "=== CVE-2026-44578 via Nginx edge (${NGINX_TARGET}) ==="
   local out rc
-  out="$(python3 "$POC" --target "$NGINX_TARGET" 2>&1)"
+  out="$("$PYTHON_BIN" "$POC" --target "$NGINX_TARGET" 2>&1)"
   rc=$?
   echo "$out" | tee "${EVIDENCE_DIR}/nginx-$(date +%Y%m%d-%H%M%S).log"
   if [[ $rc -ne 0 ]] && ! echo "$out" | grep -q "LAB-FAKE-"; then

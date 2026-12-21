@@ -12,13 +12,13 @@ EchoLab 是一个面向开发者的 Webhook 调试工作台：创建端点获得
 
 | 模块 | 功能 |
 | --- | --- |
-| 用户与会话 | 注册、登录、登出、修改资料、修改密码、会话列表、踢出会话；Argon2id 密码哈希；JWT 签名 Cookie + Redis 服务端会话（30 分钟滑动过期、可撤销）；登录失败限流 |
-| Webhook 端点 | 创建/启停/删除端点、过期时间、唯一 token 地址 `ANY /hook/{token}`、请求限流与请求体上限 |
-| 实时捕获 | 记录方法、路径、Query、Header、Body、来源 IP、大小、响应状态与命中的规则；内置**在线 Webhook 回调模拟器**一键构造发包，通过 SSE + Redis Pub/Sub 毫秒级推送到面板 |
+| 用户与会话 | 自助注册、登录、登出、个人资料维护、修改密码、活跃会话列表、单设备踢下线与一键清理其他设备、验证密码自助注销账号；Argon2id 密码哈希；JWT 签名 Cookie + Redis 服务端会话（30 分钟滑动过期、可即时撤销）；登录失败限流 |
+| Webhook 端点 | 创建/编辑/启停/删除端点、过期时间、唯一 token 地址 `ANY /hook/{token}` 及任意子路径 `/hook/{token}/*`、请求频率限制与请求体体积上限 |
+| 实时捕获 | 记录方法、路径、Query、Header（同源会话令牌自动脱敏）、Body、来源 IP、大小、响应状态与命中的规则；内置**在线 Webhook 回调模拟器**一键构造发包，通过 SSE + Redis Pub/Sub 毫秒级推送到面板 |
 | Mock 规则 | 支持一键套用常用规则模板；按优先级匹配 Method / 精确路径 / 路径前缀 / Query / Header / Body 子串；自定义状态码、响应头、响应体与延迟（0–5000ms） |
-| 重放与对比 | 将历史请求重放到目标 URL 并持久化重放历史，支持**双捕获报文 Header/Body 差异对比（Diff）**；**SSRF 防护**：解析后 IP 校验、禁止内网/回环/链路本地/保留地址、连接时二次校验防 DNS Rebinding、不跟随重定向 |
-| 审计日志 | 登录/登出、注册、资料/密码修改、端点/规则增删改、重放、管理员操作全量入库；支持按用户/动作/时间筛选 |
-| 管理员后台 | 全站统计与近 7 天请求趋势、用户列表、启用/禁用用户（禁用即踢下线并停用其端点）、逻辑删除用户、全站操作日志 |
+| 重放与对比 | 将历史请求一键重放到目标 URL 并持久化重放历史，支持**双捕获报文 Header/Body 差异对比（Diff）**；**SSRF 防护**：解析后 IP 校验、禁止内网/回环/链路本地/保留地址、连接时二次校验防 DNS Rebinding、不跟随重定向 |
+| 审计日志 | 注册、登录成败、登出、资料/密码修改、会话撤销、自助销户、端点/规则增删改、请求重放（含安全拦截失败记录）、管理员治理动作全量入库；支持按用户/动作/时间筛选 |
+| 管理员后台 | 全站核心指标统计与近 7 天捕获流量趋势、全站用户检索、管理员新增用户、编辑用户资料与系统角色、启用/禁用用户（禁用即踢下线并停用其端点）、逻辑删除用户（自动归档释放原用户名）、全站操作审计日志 |
 | 安全基线 | 容器非 root、只读根文件系统、`cap_drop: ALL`、`no-new-privileges`；Nginx 安全响应头、绝对 URI/Upgrade 入口清洗；DB/Redis 仅内部网络；HttpOnly/SameSite Cookie，HTTPS 下动态加 Secure |
 
 ---
@@ -149,9 +149,9 @@ make vuln-down
 │   │   ├── api/                   # auth / endpoints / requests / rules / audit / admin / health
 │   │   ├── app/                   # 用户工作台（端点列表、详情、设置、审计）
 │   │   ├── admin/                 # 管理后台
-│   │   ├── hook/[token]/route.ts  # 公共 Webhook 接收端（任意方法）
+│   │   ├── hook/[token]/          # 公共 Webhook 接收端（主路径与 [...subpath] 任意子路径）
 │   │   └── page.tsx               # 产品首页
-│   ├── components/                # Logo、NavLinks、LogoutButton 等
+│   ├── components/                # Logo、NavLinks、LogoutButton、Modal 等
 │   ├── db/schema.ts               # Drizzle 表结构
 │   ├── lib/                       # auth、session、ssrf、hook-match、rate-limit、api、audit、validators
 │   └── proxy.ts                   # Next.js 16 Proxy（仅匿名跳转 UX）
@@ -215,7 +215,7 @@ curl -b /tmp/echolab.cookies "http://localhost/api/endpoints/<id>/requests?page=
 
 ```bash
 make test        # Vitest: hook-match 规则匹配 + SSRF 地址校验（14 个用例）+ tsc --noEmit
-make smoke       # 端到端 API 冒烟：登录/端点/捕获/Mock/SSRF/越权/管理员/登出
+make smoke       # 端到端 API 冒烟（40 项断言）：认证/会话/端点与子路径捕获/Mock/SSRF/越权/用户全生命周期治理
 make verify-all  # CVE-2026-44578 三场景验证（需先 make vuln-up，nginx 需 make up）
 ```
 
@@ -230,10 +230,10 @@ make verify-all  # CVE-2026-44578 三场景验证（需先 make vuln-up，nginx 
 
 ## 后续可扩展
 
-- 请求 Diff 对比视图、定时重放、分享只读调试链接
-- OpenAPI 描述自动生成 + 文档 UI
-- 多副本部署（SSE Pub/Sub 已基于 Redis）
-- 更细粒度的 RBAC 与团队空间
+- 主流平台 Webhook 签名自动验签器（HMAC-SHA256 / Stripe / GitHub 签名模板）
+- 定时/批量重放编排与只读调试快照分享链接
+- OpenAPI 3.1 规范自动导出与在线交互式文档
+- 多副本水平扩展部署与团队空间细粒度 RBAC
 
 ## 安全声明
 
