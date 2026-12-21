@@ -1,0 +1,141 @@
+name: echolab
+
+x-app-env: &app-env
+  DATABASE_URL: postgres://${POSTGRES_USER:-echolab}:${POSTGRES_PASSWORD:-echolab_dev_password}@db:5432/${POSTGRES_DB:-echolab}
+  REDIS_URL: redis://:${REDIS_PASSWORD:-echolab_redis_dev_password}@redis:6379
+
+services:
+  db:
+    image: postgres:19-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-echolab}
+      POSTGRES_USER: ${POSTGRES_USER:-echolab}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-echolab_dev_password}
+    volumes:
+      - pg_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [data]
+
+  redis:
+    image: redis:8.12-alpine
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-echolab_redis_dev_password}
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --requirepass
+      - ${REDIS_PASSWORD:-echolab_redis_dev_password}
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [data]
+
+  migrate:
+    image: echolab-web:fixed
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command: ["node", "scripts/migrate.mjs"]
+    env_file: .env
+    environment:
+      <<: *app-env
+      NODE_ENV: production
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [data]
+    restart: "no"
+    healthcheck:
+      disable: true
+
+  web:
+    image: echolab-web:fixed
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      <<: *app-env
+      NODE_ENV: production
+      PORT: "3000"
+      HOSTNAME: 0.0.0.0
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    expose:
+      - "3000"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+      - /app/.next/cache:size=64m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    networks: [edge, data]
+
+  worker:
+    image: echolab-web:fixed
+    restart: unless-stopped
+    command: ["node", "scripts/worker.mjs"]
+    env_file: .env
+    environment:
+      <<: *app-env
+      NODE_ENV: production
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    networks: [data]
+    healthcheck:
+      disable: true
+
+  nginx:
+    image: nginx:1.30.9-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/nginx/conf.d:/etc/nginx/conf.d:ro
+      - ./deploy/nginx/snippets:/etc/nginx/snippets:ro
+      - ./deploy/certs:/etc/nginx/certs:ro
+    depends_on:
+      web:
+        condition: service_started
+    security_opt:
+      - no-new-privileges:true
+    networks: [edge]
+
+networks:
+  edge:
+  data:
+    internal: true
+
+volumes:
+  pg_data:
+  redis_data:

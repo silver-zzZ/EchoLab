@@ -1,0 +1,35 @@
+# dependencies
+node_modules/
+.pnpm-store/
+
+# next.js
+.next/
+out/
+next-env.d.ts
+*.tsbuildinfo
+
+# env & secrets
+.env
+.env.local
+.env.*.local
+
+# certificates
+deploy/certs/*
+!deploy/certs/.gitkeep
+!deploy/certs/gen-certs.sh
+
+# local assignment & internal notes
+实施计划.md
+实验作业.pdf
+docs/实验报告.docx
+docs/实验报告.pdf
+
+# runtime & evidence output
+/uploads/
+/logs/
+security-lab/evidence/*.log
+security-lab/evidence/*.txt
+
+# misc
+.DS_Store
+coverage/

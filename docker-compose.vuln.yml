@@ -1,0 +1,162 @@
+name: echolab-vuln
+
+# Isolated lab for CVE-2026-44578.
+# Usage: docker compose -f docker-compose.vuln.yml --profile vuln up -d --build
+# Default (without --profile vuln) starts nothing from this file.
+
+x-vuln-env: &vuln-env
+  DATABASE_URL: postgres://echolab:echolab_dev_password@db-vuln:5432/echolab_vuln
+  REDIS_URL: redis://:echolab_redis_dev_password@redis-vuln:6379
+  SESSION_SECRET: vuln-lab-only-session-secret-not-for-production-0123456789
+  NODE_ENV: production
+
+services:
+  db-vuln:
+    profiles: [vuln]
+    image: postgres:19-alpine
+    environment:
+      POSTGRES_DB: echolab_vuln
+      POSTGRES_USER: echolab
+      POSTGRES_PASSWORD: echolab_dev_password
+    volumes:
+      - pg_vuln_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U echolab -d echolab_vuln"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [vulnnet]
+
+  redis-vuln:
+    profiles: [vuln]
+    image: redis:8.12-alpine
+    environment:
+      REDIS_PASSWORD: echolab_redis_dev_password
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --requirepass
+      - echolab_redis_dev_password
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    networks: [vulnnet]
+
+  prepare-vuln:
+    profiles: [vuln]
+    image: echolab-web:vuln
+    build:
+      context: .
+      dockerfile: security-lab/Dockerfile.vuln
+    command: ["sh", "-c", "node scripts/migrate.mjs && node scripts/seed.mjs"]
+    environment:
+      <<: *vuln-env
+      HOME: /tmp
+    depends_on:
+      db-vuln:
+        condition: service_healthy
+    networks: [vulnnet]
+    restart: "no"
+    healthcheck:
+      disable: true
+
+  # Vulnerable target: Next.js 16.2.4 (affected by CVE-2026-44578)
+  web-vuln:
+    profiles: [vuln]
+    image: echolab-web:vuln
+    build:
+      context: .
+      dockerfile: security-lab/Dockerfile.vuln
+    environment:
+      <<: *vuln-env
+    ports:
+      - "127.0.0.1:13000:3000"
+    depends_on:
+      prepare-vuln:
+        condition: service_completed_successfully
+      db-vuln:
+        condition: service_healthy
+      redis-vuln:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+      - /app/.next/cache:size=64m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    networks: [labnet, vulnnet]
+
+  # Fake internal metadata/admin service sharing web-vuln's network namespace (localhost:80).
+  internal-secret-vuln:
+    profiles: [vuln]
+    build:
+      context: ./security-lab/internal-secret
+    network_mode: "service:web-vuln"
+    depends_on:
+      web-vuln:
+        condition: service_started
+    restart: unless-stopped
+
+  # Fixed target: current Next.js 16.5.2 with the same business code
+  web-fixed:
+    profiles: [vuln]
+    image: echolab-web:fixed
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      <<: *vuln-env
+    ports:
+      - "127.0.0.1:13001:3000"
+    depends_on:
+      prepare-vuln:
+        condition: service_completed_successfully
+      db-vuln:
+        condition: service_healthy
+      redis-vuln:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m
+      - /app/.next/cache:size=64m
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    networks: [labnet, vulnnet]
+
+  internal-secret-fixed:
+    profiles: [vuln]
+    build:
+      context: ./security-lab/internal-secret
+    network_mode: "service:web-fixed"
+    depends_on:
+      web-fixed:
+        condition: service_started
+    restart: unless-stopped
+
+  # Helper container on the lab network for in-network checks (e.g. web-vuln:3000).
+  attacker:
+    profiles: [vuln]
+    image: python:3.14-alpine
+    working_dir: /lab
+    volumes:
+      - ./security-lab:/lab:ro
+    command: ["sleep", "infinity"]
+    depends_on:
+      web-vuln:
+        condition: service_started
+      web-fixed:
+        condition: service_started
+    networks: [labnet]
+
+networks:
+  vulnnet:
+    internal: true
+  labnet:
+
+volumes:
+  pg_vuln_data:

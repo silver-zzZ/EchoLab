@@ -1,0 +1,43 @@
+# Development override: starts PostgreSQL/Redis on localhost ports plus a hot-reload Next.js dev container.
+# Usage: docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d db redis web-dev
+services:
+  db:
+    ports:
+      - "127.0.0.1:5432:5432"
+
+  redis:
+    ports:
+      - "127.0.0.1:6379:6379"
+
+  web-dev:
+    image: node:26.15-alpine
+    working_dir: /app
+    command: >
+      sh -c "npm install -g pnpm@12.17.0 >/dev/null 2>&1 &&
+      pnpm install --frozen-lockfile &&
+      pnpm db:migrate &&
+      pnpm db:seed &&
+      pnpm dev --hostname 0.0.0.0"
+    volumes:
+      - .:/app
+      - node_modules_dev:/app/node_modules
+      - next_dev:/app/.next
+    environment:
+      NODE_ENV: development
+      DATABASE_URL: postgres://${POSTGRES_USER:-echolab}:${POSTGRES_PASSWORD:-echolab_dev_password}@db:5432/${POSTGRES_DB:-echolab}
+      REDIS_URL: redis://:${REDIS_PASSWORD:-echolab_redis_dev_password}@redis:6379
+      SESSION_SECRET: ${SESSION_SECRET:-dev-only-insecure-session-secret-change-me-please-32bytes}
+      SESSION_TTL_SECONDS: ${SESSION_TTL_SECONDS:-1800}
+      SESSION_COOKIE_MAX_AGE: ${SESSION_COOKIE_MAX_AGE:-604800}
+    ports:
+      - "3000:3000"
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks: [edge, data]
+
+volumes:
+  node_modules_dev:
+  next_dev:

@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# CVE-2026-44578 verification helper.
+# Usage:
+#   ./security-lab/verify.sh --mode vuln    # expect leak from 127.0.0.1:13000 (next@16.2.4)
+#   ./security-lab/verify.sh --mode fixed   # expect blocked from 127.0.0.1:13001 (next@16.5.2)
+#   ./security-lab/verify.sh --mode nginx   # expect blocked through Nginx at 127.0.0.1:80
+#   ./security-lab/verify.sh --mode all
+set -uo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+POC="${SCRIPT_DIR}/poc.py"
+VULN_TARGET="${VULN_TARGET:-127.0.0.1:13000}"
+FIXED_TARGET="${FIXED_TARGET:-127.0.0.1:13001}"
+NGINX_TARGET="${NGINX_TARGET:-127.0.0.1:80}"
+EVIDENCE_DIR="${EVIDENCE_DIR:-${SCRIPT_DIR}/evidence}"
+MODE=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --mode)
+      MODE="${2:-}"
+      shift 2
+      ;;
+    --mode=*)
+      MODE="${1#*=}"
+      shift
+      ;;
+    -h|--help)
+      sed -n '2,9p' "$0"
+      exit 0
+      ;;
+    *)
+      echo "Unknown argument: $1" >&2
+      exit 1
+      ;;
+  esac
+done
+
+if [[ -z "$MODE" ]]; then
+  echo "Usage: $0 --mode vuln|fixed|nginx|all" >&2
+  exit 1
+fi
+
+mkdir -p "$EVIDENCE_DIR"
+
+fail=0
+
+check_http_baseline() {
+  local name="$1" url="$2"
+  local code
+  code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "$url" || true)"
+  if [[ "$code" =~ ^2[0-9][0-9]$ ]]; then
+    echo "[PASS] ${name} baseline GET ${url} -> HTTP ${code}"
+    return 0
+  fi
+  echo "[FAIL] ${name} baseline GET ${url} -> HTTP ${code:-000} (service not reachable?)"
+  return 1
+}
+
+run_vuln() {
+  echo "=== CVE-2026-44578 VULNERABLE target (${VULN_TARGET}) ==="
+  check_http_baseline "vuln" "http://${VULN_TARGET}/" || fail=1
+  local out rc
+  out="$(python3 "$POC" --target "$VULN_TARGET" 2>&1)"
+  rc=$?
+  echo "$out" | tee "${EVIDENCE_DIR}/vuln-$(date +%Y%m%d-%H%M%S).log"
+  if [[ $rc -eq 0 ]] && echo "$out" | grep -q "VULNERABLE"; then
+    echo "[PASS] vulnerable target leaked fake metadata as expected"
+  else
+    echo "[FAIL] vulnerable target did NOT leak (rc=${rc}); is web-vuln (next@16.2.4) running on ${VULN_TARGET}?"
+    fail=1
+  fi
+}
+
+run_fixed() {
+  echo "=== CVE-2026-44578 FIXED target (${FIXED_TARGET}) ==="
+  check_http_baseline "fixed" "http://${FIXED_TARGET}/" || fail=1
+  local out rc
+  out="$(python3 "$POC" --target "$FIXED_TARGET" 2>&1)"
+  rc=$?
+  echo "$out" | tee "${EVIDENCE_DIR}/fixed-$(date +%Y%m%d-%H%M%S).log"
+  if [[ $rc -ne 0 ]] && ! echo "$out" | grep -q "LAB-FAKE-"; then
+    echo "[PASS] fixed target blocked the SSRF payload"
+  else
+    echo "[FAIL] fixed target is still vulnerable (rc=${rc})!"
+    fail=1
+  fi
+}
+
+run_nginx() {
+  echo "=== CVE-2026-44578 via Nginx edge (${NGINX_TARGET}) ==="
+  local out rc
+  out="$(python3 "$POC" --target "$NGINX_TARGET" 2>&1)"
+  rc=$?
+  echo "$out" | tee "${EVIDENCE_DIR}/nginx-$(date +%Y%m%d-%H%M%S).log"
+  if [[ $rc -ne 0 ]] && ! echo "$out" | grep -q "LAB-FAKE-"; then
+    echo "[PASS] edge Nginx rejected/blocked the SSRF payload"
+  else
+    echo "[FAIL] Nginx edge allowed the SSRF payload (rc=${rc})!"
+    fail=1
+  fi
+}
+
+case "$MODE" in
+  vuln) run_vuln ;;
+  fixed) run_fixed ;;
+  nginx) run_nginx ;;
+  all)
+    run_vuln
+    run_fixed
+    run_nginx
+    ;;
+  *)
+    echo "Unknown mode: $MODE" >&2
+    exit 1
+    ;;
+esac
+
+if [[ $fail -ne 0 ]]; then
+  echo "RESULT: FAIL"
+  exit 1
+fi
+echo "RESULT: PASS"
