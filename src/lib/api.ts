@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import type { ZodType } from 'zod';
 import { logger } from './logger';
+import { getClientIp } from './client-ip';
 
 export class ApiError extends Error {
   status: number;
@@ -56,13 +57,9 @@ export async function parseJsonBody<T>(request: NextRequest, schema: ZodType<T>)
 export type RequestMeta = { ip: string; userAgent: string };
 
 export function getRequestMeta(request: NextRequest): RequestMeta {
-  const forwarded = request.headers.get('x-forwarded-for');
-  const ip =
-    forwarded?.split(',')[0]?.trim() ||
-    request.headers.get('x-real-ip')?.trim() ||
-    'unknown';
+  const ip = getClientIp(request.headers);
   const userAgent = (request.headers.get('user-agent') ?? 'unknown').slice(0, 512);
-  return { ip: ip.slice(0, 64), userAgent };
+  return { ip, userAgent };
 }
 
 /** Basic CSRF defence for browser requests: reject if Origin is present and differs from Host. */
