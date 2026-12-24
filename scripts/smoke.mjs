@@ -1,14 +1,17 @@
 #!/usr/bin/env node
 /**
- * End-to-end API smoke test for EchoLab.
+ * End-to-end API & SSE smoke test for EchoLab.
  * Usage: BASE_URL=http://localhost node scripts/smoke.mjs
  */
 
 const BASE_URL = (process.env.BASE_URL ?? 'http://localhost').replace(/\/$/, '');
 
+let passedCount = 0;
+
 function assert(condition, message) {
   if (!condition) throw new Error(`ASSERTION FAILED: ${message}`);
-  console.log(`  ok - ${message}`);
+  passedCount += 1;
+  console.log(`  ok [${passedCount}] - ${message}`);
 }
 
 class Session {
@@ -48,6 +51,69 @@ class Session {
     assert(res.status === 200 && res.json?.code === 0, `${this.name} login succeeds`);
     assert(Boolean(this.cookie), `${this.name} received session cookie`);
     return res;
+  }
+}
+
+async function testSseStream(demo, endpointId, hookUrl) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12000);
+  try {
+    const res = await fetch(`${BASE_URL}/api/endpoints/${endpointId}/stream`, {
+      headers: {
+        cookie: demo.cookie,
+        accept: 'text/event-stream',
+      },
+      signal: controller.signal,
+    });
+    assert(res.status === 200, 'GET /api/endpoints/{id}/stream returns 200');
+    assert(
+      (res.headers.get('content-type') ?? '').includes('text/event-stream'),
+      'SSE stream returns text/event-stream content-type',
+    );
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let connected = false;
+    let triggerId = null;
+    let pushedMatch = false;
+
+    while (!pushedMatch) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const frames = buffer.split('\n\n');
+      buffer = frames.pop() ?? '';
+
+      for (const frame of frames) {
+        const eventMatch = frame.match(/^event:\s*(.+)$/m);
+        const dataMatch = frame.match(/^data:\s*(.+)$/m);
+        const eventName = eventMatch?.[1]?.trim();
+        const dataStr = dataMatch?.[1]?.trim();
+
+        if (eventName === 'connected' && !connected) {
+          connected = true;
+          const hookResp = await fetch(`${hookUrl}/sse-live-check`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ event: 'smoke.sse' }),
+          });
+          const hookBody = await hookResp.json();
+          triggerId = hookBody.requestId ?? null;
+        } else if (eventName === 'request' && dataStr) {
+          const payload = JSON.parse(dataStr);
+          if (triggerId && payload.id === triggerId) {
+            pushedMatch = true;
+            break;
+          }
+        }
+      }
+    }
+    assert(connected, 'SSE stream emitted connected handshake event');
+    assert(Boolean(triggerId) && pushedMatch, 'SSE stream pushed real-time captured request event');
+    await reader.cancel().catch(() => {});
+  } finally {
+    clearTimeout(timeout);
+    controller.abort();
   }
 }
 
@@ -97,6 +163,9 @@ async function main() {
     'captured request detail includes headers',
   );
 
+  // Real-time SSE stream push verification
+  await testSseStream(demo, endpoint.id, hookUrl);
+
   const createRule = await demo.request(`/api/endpoints/${endpoint.id}/rules`, {
     method: 'POST',
     body: JSON.stringify({
@@ -114,6 +183,50 @@ async function main() {
   });
   assert(createRule.status === 201, 'POST rule creates a mock rule');
   const rule = createRule.json.data;
+
+  // Regression check: partial PUT { enabled: false/true } must preserve priority and match (Zod v4)
+  const disableRule = await demo.request(`/api/rules/${rule.id}`, {
+    method: 'PUT',
+    body: JSON.stringify({ enabled: false }),
+  });
+  assert(
+    disableRule.status === 200 &&
+      disableRule.json?.data?.enabled === false &&
+      disableRule.json?.data?.priority === 10 &&
+      disableRule.json?.data?.match?.bodyContains === 'needle',
+    'PUT /api/rules/{id} toggling enabled=false preserves priority and match criteria',
+  );
+  const enableRule = await demo.request(`/api/rules/${rule.id}`, {
+    method: 'PUT',
+    body: JSON.stringify({ enabled: true }),
+  });
+  assert(
+    enableRule.status === 200 &&
+      enableRule.json?.data?.enabled === true &&
+      enableRule.json?.data?.priority === 10 &&
+      enableRule.json?.data?.match?.bodyContains === 'needle',
+    'PUT /api/rules/{id} toggling enabled=true preserves priority and match criteria',
+  );
+
+  // Regression check: HTTP 205 Reset Content null-body mock rule does not crash Response constructor
+  const createRule205 = await demo.request(`/api/endpoints/${endpoint.id}/rules`, {
+    method: 'POST',
+    body: JSON.stringify({
+      name: 'smoke 205 rule',
+      priority: 5,
+      enabled: true,
+      match: { headers: { 'x-reset-test': '1' } },
+      response: { status: 205, headers: {}, body: '', delayMs: 0 },
+    }),
+  });
+  assert(createRule205.status === 201, 'POST rule creates HTTP 205 mock rule');
+  const hook205 = await fetch(hookUrl, {
+    method: 'POST',
+    headers: { 'x-reset-test': '1' },
+    body: 'reset',
+  });
+  assert(hook205.status === 205, 'HTTP 205 mock rule returns valid 205 null-body response');
+  await demo.request(`/api/rules/${createRule205.json.data.id}`, { method: 'DELETE' });
 
   const hook2 = await fetch(hookUrl, {
     method: 'POST',
@@ -138,13 +251,13 @@ async function main() {
 
   const listEndpoints = await demo.request('/api/endpoints?page=1&pageSize=20');
   const epRow = listEndpoints.json?.data?.records?.find((e) => e.id === endpoint.id);
-  assert(epRow && epRow.requestCount >= 3, 'GET /api/endpoints accurately counts captured requests including sub-paths');
+  assert(epRow && epRow.requestCount >= 5, 'GET /api/endpoints accurately counts captured requests including SSE and sub-paths');
 
   const replayBlocked = await demo.request(`/api/requests/${capturedId}/replay`, {
     method: 'POST',
     body: JSON.stringify({ targetUrl: 'http://127.0.0.1:80/' }),
   });
-  assert(replayBlocked.status === 400, 'replay to loopback is blocked by SSRF guard');
+  assert(replayBlocked.status === 400 && replayBlocked.json?.code === 400, 'replay to loopback is blocked by SSRF guard with code 400');
 
   const sessions = await demo.request('/api/auth/sessions');
   assert(
@@ -152,14 +265,17 @@ async function main() {
     'GET /api/auth/sessions lists active sessions',
   );
 
-  const audit = await demo.request('/api/audit/me?page=1&pageSize=20');
+  const audit = await demo.request('/api/audit/me?page=1&pageSize=30');
   assert(
-    audit.status === 200 && audit.json?.data?.records?.some((r) => r.action === 'endpoint.create'),
-    'audit log records endpoint.create',
+    audit.status === 200 &&
+      audit.json?.data?.records?.some((r) => r.action === 'endpoint.create' && r.resourceId === endpoint.id),
+    'audit log records endpoint.create for the exact created endpoint',
   );
   assert(
-    audit.json?.data?.records?.some((r) => r.action === 'request.replay' && r.result === 'failure'),
-    'audit log records blocked SSRF replay attempt as failure',
+    audit.json?.data?.records?.some(
+      (r) => r.action === 'request.replay' && r.resourceId === capturedId && r.result === 'failure',
+    ),
+    'audit log records blocked SSRF replay attempt for the exact request as failure',
   );
 
   const other = new Session('other');
@@ -190,7 +306,7 @@ async function main() {
   });
   assert(blockedUser.status === 405 || blockedUser.status === 404, 'admin user status endpoint rejects GET');
 
-  // Admin create, edit, disable, delete, and re-register lifecycle test
+  // Admin create, partial edit (email preservation), disable, delete, re-register, self-delete lifecycle
   const managedUsername = `managed_${Date.now()}`;
   const adminCreate = await admin.request('/api/admin/users', {
     method: 'POST',
@@ -205,11 +321,25 @@ async function main() {
   assert(adminCreate.status === 201 && adminCreate.json?.data?.id, 'POST /api/admin/users creates user');
   const managedId = adminCreate.json.data.id;
 
-  const adminPatch = await admin.request(`/api/admin/users/${managedId}`, {
+  const adminPartialPatch = await admin.request(`/api/admin/users/${managedId}`, {
     method: 'PATCH',
-    body: JSON.stringify({ nickname: 'After Edit', email: 'edited@echolab.local' }),
+    body: JSON.stringify({ nickname: 'After Edit' }),
   });
-  assert(adminPatch.status === 200 && adminPatch.json?.data?.nickname === 'After Edit', 'PATCH /api/admin/users/{id} updates user profile');
+  assert(
+    adminPartialPatch.status === 200 &&
+      adminPartialPatch.json?.data?.nickname === 'After Edit' &&
+      adminPartialPatch.json?.data?.email === 'managed@echolab.local',
+    'PATCH /api/admin/users/{id} without email preserves existing email',
+  );
+
+  const adminEmailPatch = await admin.request(`/api/admin/users/${managedId}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ email: 'edited@echolab.local' }),
+  });
+  assert(
+    adminEmailPatch.status === 200 && adminEmailPatch.json?.data?.email === 'edited@echolab.local',
+    'PATCH /api/admin/users/{id} updates email when provided',
+  );
 
   const adminDisable = await admin.request(`/api/admin/users/${managedId}/status`, {
     method: 'PATCH',
@@ -249,7 +379,6 @@ async function main() {
   const afterSelfDel = await disabledSession.request('/api/auth/me');
   assert(afterSelfDel.status === 401, 'session is immediately revoked after self account deletion');
 
-  // Also clean up temporary `other` smoke user so user table stays tidy
   if (reg.json?.data?.id) {
     await admin.request(`/api/admin/users/${reg.json.data.id}`, { method: 'DELETE' });
   }
@@ -262,8 +391,7 @@ async function main() {
   const afterLogout = await demo.request('/api/auth/me');
   assert(afterLogout.status === 401, 'session is invalid after logout');
 
-  console.log('\nSMOKE TEST PASSED');
-  void rule;
+  console.log(`\nSMOKE TEST PASSED (${passedCount} assertions)`);
 }
 
 main().catch((error) => {

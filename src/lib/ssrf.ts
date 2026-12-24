@@ -140,6 +140,8 @@ const HOP_BY_HOP_HEADERS = new Set([
   'upgrade',
   'content-length',
   'accept-encoding',
+  'cookie',
+  'authorization',
 ]);
 
 export type SafeFetchOptions = {

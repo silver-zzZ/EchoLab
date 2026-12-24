@@ -15,7 +15,7 @@ export async function POST(request: NextRequest) {
       await destroySession(auth.sid, auth.user.id);
     }
     const response = ok(null);
-    clearSessionCookie(response);
+    clearSessionCookie(response, request);
     if (auth) {
       await auditFromRequest(
         request,

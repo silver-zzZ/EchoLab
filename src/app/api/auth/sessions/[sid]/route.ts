@@ -32,7 +32,7 @@ export async function DELETE(
 
     await destroySession(sid, auth.user.id);
     const response = ok(null);
-    if (sid === auth.sid) clearSessionCookie(response);
+    if (sid === auth.sid) clearSessionCookie(response, request);
 
     await auditFromRequest(
       request,

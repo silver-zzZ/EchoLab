@@ -36,7 +36,13 @@ type StoredSession = {
   userAgent: string;
 };
 
-const secretKey = () => new TextEncoder().encode(env.sessionSecret);
+const secretKey = () => {
+  const secret = env.sessionSecret;
+  if (!secret || secret.length < 32) {
+    throw new Error('SESSION_SECRET must be at least 32 characters');
+  }
+  return new TextEncoder().encode(secret);
+};
 const sessKey = (sid: string) => `sess:${sid}`;
 const userSessionsKey = (userId: string) => `user_sessions:${userId}`;
 
@@ -58,10 +64,11 @@ export function setSessionCookie(response: NextResponse, token: string, request:
   });
 }
 
-export function clearSessionCookie(response: NextResponse) {
+export function clearSessionCookie(response: NextResponse, request?: NextRequest) {
   response.cookies.set(SESSION_COOKIE, '', {
     httpOnly: true,
     sameSite: 'lax',
+    secure: request ? isSecureRequest(request) : false,
     path: '/',
     maxAge: 0,
   });
@@ -145,10 +152,17 @@ async function resolveSession(token: string | undefined): Promise<AuthContext | 
     return null;
   }
 
-  // Sliding expiration + lastSeenAt update
+  // Sliding expiration + lastSeenAt update (XX prevents resurrecting a concurrently revoked session)
   stored.lastSeenAt = new Date().toISOString();
   stored.role = row.role;
-  await redis.set(sessKey(claims.sid), JSON.stringify(stored), 'EX', env.sessionTtlSeconds);
+  const renewed = await redis.set(
+    sessKey(claims.sid),
+    JSON.stringify(stored),
+    'EX',
+    env.sessionTtlSeconds,
+    'XX',
+  );
+  if (renewed !== 'OK') return null;
   await redis.expire(userSessionsKey(row.id), env.sessionCookieMaxAge);
 
   const user: SessionUser = {

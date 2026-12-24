@@ -18,13 +18,17 @@ export async function PUT(request: NextRequest) {
     const auth = await requireApiUser(request);
     const data = await parseJsonBody(request, profileUpdateSchema);
 
+    const updates: Partial<typeof users.$inferInsert> = {
+      nickname: data.nickname,
+      updatedAt: new Date(),
+    };
+    if (data.email !== undefined) {
+      updates.email = data.email;
+    }
+
     const [updated] = await db
       .update(users)
-      .set({
-        nickname: data.nickname,
-        email: data.email ?? null,
-        updatedAt: new Date(),
-      })
+      .set(updates)
       .where(eq(users.id, auth.user.id))
       .returning({
         id: users.id,
@@ -32,6 +36,7 @@ export async function PUT(request: NextRequest) {
         nickname: users.nickname,
         email: users.email,
         role: users.role,
+        status: users.status,
       });
 
     await auditFromRequest(

@@ -18,7 +18,11 @@ MODE=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --mode)
-      MODE="${2:-}"
+      if [[ $# -lt 2 ]]; then
+        echo "Missing argument for --mode" >&2
+        exit 1
+      fi
+      MODE="$2"
       shift 2
       ;;
     --mode=*)
@@ -58,23 +62,29 @@ check_http_baseline() {
   local name="$1" url="$2"
   local code
   code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 "$url" || true)"
-  if [[ "$code" =~ ^2[0-9][0-9]$ ]]; then
+  if [[ "$code" == "200" ]]; then
     echo "[PASS] ${name} baseline GET ${url} -> HTTP ${code}"
     return 0
   fi
-  echo "[FAIL] ${name} baseline GET ${url} -> HTTP ${code:-000} (service not reachable?)"
+  echo "[ERROR] ${name} baseline GET ${url} -> HTTP ${code:-000} (expected 200; service unavailable?)"
   return 1
 }
 
 run_vuln() {
   echo "=== CVE-2026-44578 VULNERABLE target (${VULN_TARGET}) ==="
-  check_http_baseline "vuln" "http://${VULN_TARGET}/" || fail=1
+  if ! check_http_baseline "vuln" "http://${VULN_TARGET}/"; then
+    fail=1
+    return
+  fi
   local out rc
   out="$("$PYTHON_BIN" "$POC" --target "$VULN_TARGET" 2>&1)"
   rc=$?
   echo "$out" | tee "${EVIDENCE_DIR}/vuln-$(date +%Y%m%d-%H%M%S).log"
   if [[ $rc -eq 0 ]] && echo "$out" | grep -q "VULNERABLE"; then
     echo "[PASS] vulnerable target leaked fake metadata as expected"
+  elif [[ $rc -eq 3 || $rc -eq 1 ]]; then
+    echo "[ERROR] PoC execution/network error against ${VULN_TARGET} (rc=${rc})"
+    fail=1
   else
     echo "[FAIL] vulnerable target did NOT leak (rc=${rc}); is web-vuln (next@16.2.4) running on ${VULN_TARGET}?"
     fail=1
@@ -83,29 +93,42 @@ run_vuln() {
 
 run_fixed() {
   echo "=== CVE-2026-44578 FIXED target (${FIXED_TARGET}) ==="
-  check_http_baseline "fixed" "http://${FIXED_TARGET}/" || fail=1
+  if ! check_http_baseline "fixed" "http://${FIXED_TARGET}/"; then
+    fail=1
+    return
+  fi
   local out rc
   out="$("$PYTHON_BIN" "$POC" --target "$FIXED_TARGET" 2>&1)"
   rc=$?
   echo "$out" | tee "${EVIDENCE_DIR}/fixed-$(date +%Y%m%d-%H%M%S).log"
-  if [[ $rc -ne 0 ]] && ! echo "$out" | grep -q "LAB-FAKE-"; then
+  if [[ $rc -eq 2 ]] && echo "$out" | grep -q "\[SAFE\]" && ! echo "$out" | grep -q "LAB-FAKE-"; then
     echo "[PASS] fixed target blocked the SSRF payload"
+  elif [[ $rc -eq 3 || $rc -eq 1 ]]; then
+    echo "[ERROR] PoC execution/network error against ${FIXED_TARGET} (rc=${rc})"
+    fail=1
   else
-    echo "[FAIL] fixed target is still vulnerable (rc=${rc})!"
+    echo "[FAIL] fixed target is still vulnerable or returned unexpected status (rc=${rc})!"
     fail=1
   fi
 }
 
 run_nginx() {
   echo "=== CVE-2026-44578 via Nginx edge (${NGINX_TARGET}) ==="
+  if ! check_http_baseline "nginx" "http://${NGINX_TARGET}/"; then
+    fail=1
+    return
+  fi
   local out rc
   out="$("$PYTHON_BIN" "$POC" --target "$NGINX_TARGET" 2>&1)"
   rc=$?
   echo "$out" | tee "${EVIDENCE_DIR}/nginx-$(date +%Y%m%d-%H%M%S).log"
-  if [[ $rc -ne 0 ]] && ! echo "$out" | grep -q "LAB-FAKE-"; then
-    echo "[PASS] edge Nginx rejected/blocked the SSRF payload"
+  if [[ $rc -eq 2 ]] && echo "$out" | grep -q "HTTP/1.1 400 Bad Request" && ! echo "$out" | grep -q "LAB-FAKE-"; then
+    echo "[PASS] edge Nginx rejected/blocked the SSRF payload with HTTP 400"
+  elif [[ $rc -eq 3 || $rc -eq 1 ]]; then
+    echo "[ERROR] PoC execution/network error against ${NGINX_TARGET} (rc=${rc})"
+    fail=1
   else
-    echo "[FAIL] Nginx edge allowed the SSRF payload (rc=${rc})!"
+    echo "[FAIL] Nginx edge did not return HTTP 400 or allowed payload (rc=${rc})!"
     fail=1
   fi
 }

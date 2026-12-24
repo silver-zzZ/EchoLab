@@ -4,7 +4,7 @@ import { db } from '@/lib/db';
 import { endpoints } from '@/db/schema';
 import { ApiError, handleApiError, parseIdParam } from '@/lib/api';
 import { requireApiUser } from '@/lib/auth';
-import { createRedis } from '@/lib/redis';
+import { createRedis, redis } from '@/lib/redis';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -84,7 +84,20 @@ export async function GET(
         });
 
         heartbeat = setInterval(() => {
-          enqueue(`event: ping\ndata: ${JSON.stringify({ ts: Date.now() })}\n\n`);
+          void (async () => {
+            if (closed) return;
+            try {
+              const alive = await redis.exists(`sess:${auth.sid}`);
+              if (!alive) {
+                enqueue(`event: error\ndata: ${JSON.stringify({ message: 'session expired' })}\n\n`);
+                await cleanup?.();
+                return;
+              }
+            } catch {
+              // keep connection alive across transient redis blips
+            }
+            enqueue(`event: ping\ndata: ${JSON.stringify({ ts: Date.now() })}\n\n`);
+          })();
         }, 15000);
       },
       cancel() {

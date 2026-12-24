@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import {
@@ -138,22 +138,25 @@ const SIMULATOR_PRESETS = [
   {
     label: '订单支付成功（命中规则）',
     method: 'POST',
+    subpath: '',
     query: 'source=checkout',
     headerKey: 'X-Event',
     headerValue: 'order.paid',
     body: JSON.stringify({ event: 'order.paid', orderId: 10092, amount: 199.0, currency: 'CNY' }, null, 2),
   },
   {
-    label: '新订单创建（默认响应）',
+    label: '子路径回调（/v1/orders/paid）',
     method: 'POST',
-    query: 'source=storefront',
+    subpath: '/v1/orders/paid',
+    query: 'env=staging',
     headerKey: 'X-Event',
-    headerValue: 'order.created',
-    body: JSON.stringify({ event: 'order.created', orderId: 10093, amount: 59.9 }, null, 2),
+    headerValue: 'order.paid',
+    body: JSON.stringify({ event: 'order.paid', orderId: 10093, amount: 99.5 }, null, 2),
   },
   {
     label: 'GET 健康探针',
     method: 'GET',
+    subpath: '',
     query: 'ping=1&env=demo',
     headerKey: 'X-Probe',
     headerValue: 'healthcheck',
@@ -338,6 +341,7 @@ export default function EndpointDetailPage() {
   // Built-in Webhook Simulator
   const [simOpen, setSimOpen] = useState(false);
   const [simMethod, setSimMethod] = useState('POST');
+  const [simSubpath, setSimSubpath] = useState('');
   const [simQuery, setSimQuery] = useState('source=checkout');
   const [simHeaderKey, setSimHeaderKey] = useState('X-Event');
   const [simHeaderVal, setSimHeaderVal] = useState('order.paid');
@@ -348,6 +352,7 @@ export default function EndpointDetailPage() {
     durationMs: number;
     body: string;
   } | null>(null);
+  const seenRequestIdsRef = useRef<Set<string>>(new Set());
 
   // Edit endpoint modal
   const [editOpen, setEditOpen] = useState(false);
@@ -399,6 +404,7 @@ export default function EndpointDetailPage() {
       const requestData = await apiFetch<{ total: number; records: RequestSummary[] }>(
         `/api/endpoints/${id}/requests?${search.toString()}`,
       );
+      seenRequestIdsRef.current = new Set(requestData.records.map((item) => item.id));
       setRequests(requestData.records);
       setTotalRequests(requestData.total);
       if (autoPickFirst && requestData.records.length > 0) {
@@ -420,6 +426,7 @@ export default function EndpointDetailPage() {
         apiFetch<MockRule[]>(`/api/endpoints/${id}/rules`),
       ]);
       setEndpoint(endpointData);
+      seenRequestIdsRef.current = new Set(requestData.records.map((item) => item.id));
       setRequests(requestData.records);
       setTotalRequests(requestData.total);
       setRules(ruleData);
@@ -448,6 +455,8 @@ export default function EndpointDetailPage() {
       try {
         const payload = JSON.parse((event as MessageEvent).data) as RequestSummary;
         setLive(true);
+        if (seenRequestIdsRef.current.has(payload.id)) return;
+        seenRequestIdsRef.current.add(payload.id);
         setRequests((prev) => {
           if (prev.some((item) => item.id === payload.id)) return prev;
           return [payload, ...prev].slice(0, 200);
@@ -591,6 +600,15 @@ export default function EndpointDetailPage() {
     if (!endpoint) return;
     setSimSending(true);
     setError('');
+    const cleanSubpath = simSubpath.trim()
+      ? '/' +
+        simSubpath
+          .trim()
+          .replace(/^\/+/, '')
+          .split('/')
+          .filter((seg) => seg && seg !== '.' && seg !== '..')
+          .join('/')
+      : '';
     const qs = simQuery.trim() ? `?${simQuery.trim().replace(/^\?/, '')}` : '';
     const headers: Record<string, string> = {};
     if (simMethod !== 'GET' && simMethod !== 'HEAD') {
@@ -601,7 +619,7 @@ export default function EndpointDetailPage() {
     }
     const t0 = performance.now();
     try {
-      const res = await fetch(`${endpoint.hookPath}${qs}`, {
+      const res = await fetch(`${endpoint.hookPath}${cleanSubpath}${qs}`, {
         method: simMethod,
         credentials: 'omit',
         headers,
@@ -611,10 +629,14 @@ export default function EndpointDetailPage() {
       const durationMs = Math.max(1, Math.round(performance.now() - t0));
       setSimResponse({ status: res.status, durationMs, body: text });
       flashNotice(`模拟请求已送达，返回 HTTP ${res.status}（${durationMs} ms）`);
-      // Refresh list to guarantee immediate selection even if SSE reconnects
+      // Refresh list while respecting active filters
+      const search = new URLSearchParams({ page: '1', pageSize: '100' });
+      if (filterMethod) search.set('method', filterMethod);
+      if (filterQuery.trim()) search.set('q', filterQuery.trim());
       const latest = await apiFetch<{ total: number; records: RequestSummary[] }>(
-        `/api/endpoints/${id}/requests?page=1&pageSize=100`,
+        `/api/endpoints/${id}/requests?${search.toString()}`,
       );
+      seenRequestIdsRef.current = new Set(latest.records.map((item) => item.id));
       setRequests(latest.records);
       setTotalRequests(latest.total);
       if (latest.records[0]) {
@@ -640,6 +662,7 @@ export default function EndpointDetailPage() {
       }
       if (confirmState.kind === 'clear-requests') {
         await apiFetch(`/api/endpoints/${id}/requests`, { method: 'DELETE' });
+        seenRequestIdsRef.current.clear();
         setRequests([]);
         setTotalRequests(0);
         setSelectedId(null);
@@ -649,6 +672,7 @@ export default function EndpointDetailPage() {
       } else if (confirmState.kind === 'delete-request') {
         const rid = confirmState.requestId;
         await apiFetch(`/api/requests/${rid}`, { method: 'DELETE' });
+        seenRequestIdsRef.current.delete(rid);
         const nextList = requests.filter((item) => item.id !== rid);
         setRequests(nextList);
         setTotalRequests((v) => Math.max(0, v - 1));
@@ -929,6 +953,7 @@ export default function EndpointDetailPage() {
                     type="button"
                     onClick={() => {
                       setSimMethod(preset.method);
+                      setSimSubpath(preset.subpath);
                       setSimQuery(preset.query);
                       setSimHeaderKey(preset.headerKey);
                       setSimHeaderVal(preset.headerValue);
@@ -943,7 +968,7 @@ export default function EndpointDetailPage() {
             </div>
 
             <form onSubmit={handleSendSimulatedWebhook} className="space-y-3">
-              <div className="grid gap-3 sm:grid-cols-[120px_1fr_1fr_1fr_auto]">
+              <div className="grid gap-3 sm:grid-cols-[110px_1fr_1fr_1fr_1fr_auto]">
                 <div>
                   <label className="label">HTTP 方法</label>
                   <select
@@ -957,6 +982,15 @@ export default function EndpointDetailPage() {
                       </option>
                     ))}
                   </select>
+                </div>
+                <div>
+                  <label className="label">子路径（可选）</label>
+                  <input
+                    className="input font-mono text-xs"
+                    value={simSubpath}
+                    onChange={(e) => setSimSubpath(e.target.value)}
+                    placeholder="如 /v1/orders/paid"
+                  />
                 </div>
                 <div>
                   <label className="label">Query 参数（可选）</label>

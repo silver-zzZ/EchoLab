@@ -9,16 +9,24 @@ const usernameSchema = z
 
 const passwordSchema = z.string().min(8, '密码至少 8 个字符').max(128, '密码过长');
 
-const optionalEmail = z
+const optionalEmailCreate = z
   .union([z.string().trim().email('邮箱格式不正确'), z.literal(''), z.null()])
   .optional()
   .transform((value) => (value ? value : null));
+
+const optionalEmailPatch = z
+  .union([z.string().trim().email('邮箱格式不正确'), z.literal(''), z.null()])
+  .optional()
+  .transform((value) => {
+    if (value === undefined) return undefined;
+    return value ? value : null;
+  });
 
 export const registerSchema = z.object({
   username: usernameSchema,
   password: passwordSchema,
   nickname: z.string().trim().min(1).max(64).optional(),
-  email: optionalEmail,
+  email: optionalEmailCreate,
 });
 
 export const loginSchema = z.object({
@@ -28,7 +36,7 @@ export const loginSchema = z.object({
 
 export const profileUpdateSchema = z.object({
   nickname: z.string().trim().min(1, '昵称不能为空').max(64),
-  email: optionalEmail,
+  email: optionalEmailPatch,
 });
 
 export const passwordChangeSchema = z.object({
@@ -89,7 +97,12 @@ export const ruleResponseSchema = z
       if (/[\r\n]/.test(headerValue)) {
         ctx.addIssue({ code: 'custom', message: `响应头值不能包含换行：${key}`, path: ['headers'] });
       }
-      if (key.toLowerCase() === 'content-length' || key.toLowerCase() === 'transfer-encoding') {
+      const lowerKey = key.toLowerCase();
+      if (
+        lowerKey === 'content-length' ||
+        lowerKey === 'transfer-encoding' ||
+        lowerKey === 'set-cookie'
+      ) {
         ctx.addIssue({ code: 'custom', message: `不允许自定义响应头：${key}`, path: ['headers'] });
       }
     }
@@ -108,7 +121,14 @@ export const ruleCreateSchema = z.object({
   response: ruleResponseSchema,
 });
 
-export const ruleUpdateSchema = ruleCreateSchema.partial();
+// Explicit partial schema without .default() so Zod v4 does not overwrite omitted fields.
+export const ruleUpdateSchema = z.object({
+  name: z.string().trim().min(1, '规则名称不能为空').max(120).optional(),
+  priority: z.number().int().min(1).max(10000).optional(),
+  enabled: z.boolean().optional(),
+  match: ruleMatchSchema.optional(),
+  response: ruleResponseSchema.optional(),
+});
 
 export const replaySchema = z.object({
   targetUrl: z.string().trim().min(1, '请填写目标 URL').max(2048),
@@ -122,13 +142,13 @@ export const adminUserCreateSchema = z.object({
   username: usernameSchema,
   password: passwordSchema,
   nickname: z.string().trim().min(1).max(64).optional(),
-  email: optionalEmail,
+  email: optionalEmailCreate,
   role: z.enum(['user', 'admin']).default('user'),
 });
 
 export const adminUserUpdateSchema = z.object({
   nickname: z.string().trim().min(1, '昵称不能为空').max(64).optional(),
-  email: optionalEmail,
+  email: optionalEmailPatch,
   role: z.enum(['user', 'admin']).optional(),
 });
 

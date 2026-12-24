@@ -11,6 +11,7 @@ import sys
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+BIND_HOST = os.environ.get("BIND_HOST", "127.0.0.1")
 PORT = int(os.environ.get("PORT", "80"))
 
 FAKE_CREDENTIALS = {
@@ -70,8 +71,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    log("started", port=PORT, pid=os.getpid())
-    server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    log("started", host=BIND_HOST, port=PORT, pid=os.getpid())
+    server = ThreadingHTTPServer((BIND_HOST, PORT), Handler)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -78,25 +78,45 @@ export async function POST(request: NextRequest) {
     }
 
     const passwordHash = await hashPassword(data.password);
-    const [created] = await db
-      .insert(users)
-      .values({
-        username: data.username,
-        passwordHash,
-        nickname: data.nickname ?? data.username,
-        email: data.email ?? null,
-        role: data.role,
-        status: 'active',
-      })
-      .returning({
-        id: users.id,
-        username: users.username,
-        nickname: users.nickname,
-        email: users.email,
-        role: users.role,
-        status: users.status,
-        createdAt: users.createdAt,
-      });
+    let created: {
+      id: string;
+      username: string;
+      nickname: string;
+      email: string | null;
+      role: string;
+      status: string;
+      createdAt: Date;
+    };
+    try {
+      const [row] = await db
+        .insert(users)
+        .values({
+          username: data.username,
+          passwordHash,
+          nickname: data.nickname ?? data.username,
+          email: data.email ?? null,
+          role: data.role,
+          status: 'active',
+        })
+        .returning({
+          id: users.id,
+          username: users.username,
+          nickname: users.nickname,
+          email: users.email,
+          role: users.role,
+          status: users.status,
+          createdAt: users.createdAt,
+        });
+      created = row;
+    } catch (err) {
+      const pgCode =
+        (err as { code?: string; cause?: { code?: string } })?.code ??
+        (err as { cause?: { code?: string } })?.cause?.code;
+      if (pgCode === '23505') {
+        throw new ApiError(409, '该用户名已被占用');
+      }
+      throw err;
+    }
 
     await auditFromRequest(
       request,

@@ -1,0 +1,3 @@
+internal-secret-fixed-1  | {"ts": "2026-12-24T10:32:21.179330+00:00", "service": "internal-secret", "event": "started", "host": "127.0.0.1", "port": 80, "pid": 1}
+internal-secret-fixed-1  | {"ts": "2026-12-24T10:34:00.519559+00:00", "service": "internal-secret", "event": "started", "host": "127.0.0.1", "port": 80, "pid": 1}
+internal-secret-fixed-1  | {"ts": "2026-12-24T10:34:03.874534+00:00", "service": "internal-secret", "event": "started", "host": "127.0.0.1", "port": 80, "pid": 1}

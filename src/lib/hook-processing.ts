@@ -19,6 +19,7 @@ const RESPONSE_BLOCKED_HEADERS = new Set([
   'transfer-encoding',
   'upgrade',
   'content-length',
+  'set-cookie',
 ]);
 
 async function readBodyWithLimit(
@@ -202,7 +203,8 @@ export async function handleHookRequest(
     logger.warn({ err: error instanceof Error ? error.message : String(error) }, 'failed to publish hook event');
   }
 
-  const bodyAllowed = responseStatus !== 204 && responseStatus !== 304;
+  const bodyAllowed =
+    responseStatus !== 204 && responseStatus !== 205 && responseStatus !== 304;
   const finalBody = bodyAllowed ? responseBody : null;
   if (bodyAllowed && finalBody !== null) {
     responseHeaders['content-length'] = String(new TextEncoder().encode(finalBody).byteLength);

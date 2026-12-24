@@ -56,10 +56,11 @@ export async function parseJsonBody<T>(request: NextRequest, schema: ZodType<T>)
 export type RequestMeta = { ip: string; userAgent: string };
 
 export function getRequestMeta(request: NextRequest): RequestMeta {
+  const realIp = request.headers.get('x-real-ip')?.trim();
   const forwarded = request.headers.get('x-forwarded-for');
   const ip =
+    realIp ||
     forwarded?.split(',')[0]?.trim() ||
-    request.headers.get('x-real-ip')?.trim() ||
     'unknown';
   const userAgent = (request.headers.get('user-agent') ?? 'unknown').slice(0, 512);
   return { ip: ip.slice(0, 64), userAgent };

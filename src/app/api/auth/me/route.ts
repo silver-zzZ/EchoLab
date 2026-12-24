@@ -102,7 +102,7 @@ export async function DELETE(request: NextRequest) {
     );
 
     const response = ok(null);
-    clearSessionCookie(response);
+    clearSessionCookie(response, request);
     return response;
   } catch (error) {
     return handleApiError(error);

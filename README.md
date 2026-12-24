@@ -153,7 +153,7 @@ make vuln-down
 │   │   └── page.tsx               # 产品首页
 │   ├── components/                # Logo、NavLinks、LogoutButton、Modal 等
 │   ├── db/schema.ts               # Drizzle 表结构
-│   ├── lib/                       # auth、session、ssrf、hook-match、rate-limit、api、audit、validators
+│   ├── lib/                       # auth、ssrf、hook-match、hook-processing、rate-limit、api、audit、validators
 │   └── proxy.ts                   # Next.js 16 Proxy（仅匿名跳转 UX）
 ├── drizzle/                       # SQL 迁移
 ├── scripts/                       # migrate.mjs / seed.mjs / worker.mjs / smoke.mjs
@@ -214,9 +214,9 @@ curl -b /tmp/echolab.cookies "http://localhost/api/endpoints/<id>/requests?page=
 ## 测试
 
 ```bash
-make test        # Vitest: hook-match 规则匹配 + SSRF 地址校验（14 个用例）+ tsc --noEmit
-make smoke       # 端到端 API 冒烟（40 项断言）：认证/会话/端点与子路径捕获/Mock/SSRF/越权/用户全生命周期治理
-make verify-all  # CVE-2026-44578 三场景验证（需先 make vuln-up，nginx 需 make up）
+make test        # Vitest: hook-match (8) + validators (7) + ssrf (6) 共 21 个单测用例 + tsc --noEmit
+make smoke       # 端到端 API 与 SSE 冒烟（54 项断言）：认证/会话/SSE 实时流/端点与子路径捕获/Mock 规则启停保真与 205 空体/SSRF/越权/用户全生命周期治理
+make verify-all  # CVE-2026-44578 三场景严格验证（需先 make vuln-up，nginx 需 make up；区分 PASS/FAIL/ERROR 并校验 Nginx 400）
 ```
 
 已验证项（本地 Docker 环境）：

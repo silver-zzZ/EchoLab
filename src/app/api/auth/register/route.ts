@@ -28,17 +28,29 @@ export async function POST(request: NextRequest) {
     }
 
     const passwordHash = await hashPassword(data.password);
-    const [created] = await db
-      .insert(users)
-      .values({
-        username: data.username,
-        passwordHash,
-        nickname: data.nickname ?? data.username,
-        email: data.email ?? null,
-        role: 'user',
-        status: 'active',
-      })
-      .returning({ id: users.id, username: users.username });
+    let created: { id: string; username: string };
+    try {
+      const [row] = await db
+        .insert(users)
+        .values({
+          username: data.username,
+          passwordHash,
+          nickname: data.nickname ?? data.username,
+          email: data.email ?? null,
+          role: 'user',
+          status: 'active',
+        })
+        .returning({ id: users.id, username: users.username });
+      created = row;
+    } catch (err) {
+      const pgCode =
+        (err as { code?: string; cause?: { code?: string } })?.code ??
+        (err as { cause?: { code?: string } })?.cause?.code;
+      if (pgCode === '23505') {
+        throw new ApiError(409, '用户名已被注册');
+      }
+      throw err;
+    }
 
     await auditFromRequest(
       request,
